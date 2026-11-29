@@ -23,8 +23,20 @@ pub enum Patch {
     Bspline { degree: [u32; 2], knots: [Vec<f64>; 2], ctrl: Vec<Vec<Point3>>, weights: Option<Vec<Vec<f64>>> },
     /// The flat face filling a closed chain of curves laid end to end in one plane.
     PlanarFill { boundary: Vec<BSpline> },
+    /// [`Patch::PlanarFill`] of curves that may be rational (a disc's quarter circles), each
+    /// welded where another patch has the same side.
+    PlanarFillCurves { boundary: Vec<FillCurve> },
     /// A fill spanning a closed chain of curves that need not be flat.
     Fill { boundary: Vec<BSpline> },
+}
+
+/// A clamped B-spline boundary curve of a flat fill, rational with `weights`.
+#[derive(Clone, Debug)]
+pub struct FillCurve {
+    pub degree: u32,
+    pub knots: Vec<f64>,
+    pub ctrl: Vec<Point3>,
+    pub weights: Option<Vec<f64>>,
 }
 
 fn decline<T>(why: &str) -> Result<T> {
@@ -46,7 +58,15 @@ pub fn sewn(patches: &[Patch], feature: &str) -> Result<Brep> {
         let face = match p {
             Patch::Bezier { ctrl } => bezier_face(ctrl, &mut parts, &mut edge_ctrl, names)?,
             Patch::Bspline { degree, knots, ctrl, weights } => bspline_face(*degree, knots, ctrl, weights.as_deref(), &mut parts, &mut edge_ctrl, names)?,
-            Patch::PlanarFill { boundary } => planar_face(boundary, &mut parts, &mut edge_ctrl, names)?,
+            Patch::PlanarFill { boundary } => {
+                let sides = boundary.iter().map(|c| Side::bezier(c.control_points())).collect();
+                planar_face(sides, &mut parts, &mut edge_ctrl, names)?
+            }
+            Patch::PlanarFillCurves { boundary } => {
+                let d = |x: u32| usize::try_from(x).unwrap_or(usize::MAX);
+                let sides = boundary.iter().map(|c| Side::new(d(c.degree), &c.knots, c.ctrl.clone(), c.weights.clone())).collect::<Result<Vec<_>>>()?;
+                planar_face(sides, &mut parts, &mut edge_ctrl, names)?
+            }
             Patch::Fill { .. } => return decline("a sewn solid with a fill that is not flat"),
         };
         parts.faces.push(face);
@@ -272,36 +292,33 @@ fn bspline_face(
     Ok(PartFace { surface: Surface::Nurbs(Box::new(surface)), reversed: false, loops: vec![lp], names, shell: 0 })
 }
 
-/// A flat fill's face: the plane through its chain, the chain's curves joined end to end into one
-/// loop, run so that each shared edge goes the other way from its first use; declines a chain
-/// that is not flat or does not close.
-fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Side>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
-    if boundary.is_empty() {
+/// A flat fill's face: the plane through its chain of sides, joined end to end into one loop, run
+/// so that each shared edge goes the other way from its first use; declines a chain that is not
+/// flat or does not close.
+fn planar_face(boundary: Vec<Side>, parts: &mut Parts, edge_ctrl: &mut Vec<Side>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
+    let mut left = boundary;
+    if left.is_empty() {
         return decline("a flat fill with no boundary");
     }
-    // The chain in order, each curve's control points turned to run on from the last.
-    let mut left: Vec<Vec<Point3>> = boundary.iter().map(|c| c.control_points().to_vec()).collect();
-    let mut chain: Vec<Vec<Point3>> = vec![left.remove(0)];
+    // The chain in order, each side turned to run on from the last.
+    let mut chain: Vec<Side> = vec![left.remove(0)];
     while !left.is_empty() {
-        let end = chain.last().and_then(|c| c.last().copied()).unwrap_or_default();
-        let Some(i) = left.iter().position(|c| c.first().is_some_and(|p| p.dist(end) <= tol::LINEAR) || c.last().is_some_and(|p| p.dist(end) <= tol::LINEAR)) else {
+        let end = chain.last().and_then(|c| c.ctrl.last().copied()).unwrap_or_default();
+        let Some(i) = left.iter().position(|c| c.ctrl.first().is_some_and(|p| p.dist(end) <= tol::LINEAR) || c.ctrl.last().is_some_and(|p| p.dist(end) <= tol::LINEAR)) else {
             return decline("a flat fill whose curves do not join end to end");
         };
-        let mut c = left.remove(i);
-        if c.first().is_some_and(|p| p.dist(end) > tol::LINEAR) {
-            c.reverse();
-        }
-        chain.push(c);
+        let c = left.remove(i);
+        chain.push(if c.ctrl.first().is_some_and(|p| p.dist(end) > tol::LINEAR) { c.reversed() } else { c });
     }
-    let (Some(start), Some(end)) = (chain.first().and_then(|c| c.first().copied()), chain.last().and_then(|c| c.last().copied())) else {
+    let (Some(start), Some(end)) = (chain.first().and_then(|c| c.ctrl.first().copied()), chain.last().and_then(|c| c.ctrl.last().copied())) else {
         return decline("a flat fill with no boundary");
     };
     if start.dist(end) > tol::LINEAR {
         return decline("a flat fill whose chain does not close");
     }
-    // The plane: the chain's points' centroid and the normal of its polygon (Newell's), every
-    // curve sample on it within the tolerance.
-    let samples: Vec<Point3> = chain.iter().zip(boundary.iter().cycle()).flat_map(|(c, _)| c.iter().copied()).collect();
+    // The plane: the chain's control points' centroid and the normal of their polygon (Newell's),
+    // every curve sample on it within the tolerance.
+    let samples: Vec<Point3> = chain.iter().flat_map(|c| c.ctrl.iter().copied()).collect();
     let n = samples.len().max(1) as f64;
     let centre = samples.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, &p| s + p) * (1.0 / n);
     let mut normal = Vec3::new(0.0, 0.0, 0.0);
@@ -309,16 +326,17 @@ fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Side
         normal += (*p - centre).cross(*q - centre);
     }
     let Some(z) = normal.unit() else { return decline("a flat fill whose chain encloses no area") };
-    let on_plane = boundary.iter().all(|c| {
-        let (t0, t1) = c.domain();
-        (0..=16).all(|k| (c.eval(t0 + (t1 - t0) * k as f64 / 16.0) - centre).dot(z).abs() <= tol::LINEAR)
-    });
-    if !on_plane {
-        return decline("a flat fill whose curves do not lie in one plane");
-    }
-    let mut lp = Vec::new();
     for c in &chain {
-        if let Some(u) = edge(Side::bezier(c), parts, edge_ctrl)? {
+        let curve = c.curve()?;
+        let (t0, t1) = curve.domain();
+        if !(0..=16).all(|k| (curve.eval(t0 + (t1 - t0) * k as f64 / 16.0) - centre).dot(z).abs() <= tol::LINEAR) {
+            return decline("a flat fill whose curves do not lie in one plane");
+        }
+    }
+    let x_hint = chain.first().and_then(|c| c.ctrl.get(1).copied()).map_or(Vec3::new(1.0, 0.0, 0.0), |p| p - centre);
+    let mut lp = Vec::new();
+    for c in chain {
+        if let Some(u) = edge(c, parts, edge_ctrl)? {
             lp.push(u);
         }
     }
@@ -333,7 +351,6 @@ fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Side
         }
     }
     // The plane's frame turned so the loop runs counter-clockwise about its normal.
-    let x_hint = chain.first().and_then(|c| c.get(1).copied()).map_or(Vec3::new(1.0, 0.0, 0.0), |p| p - centre);
     let along = if opposed { -z } else { z };
     let frame = Frame::new(centre, along, x_hint)?;
     Ok(PartFace { surface: Surface::Plane(Plane { frame }), reversed: false, loops: vec![lp], names, shell: 0 })
@@ -441,6 +458,32 @@ mod tests {
         let want = 3.0 * std::f64::consts::PI;
         assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
         assert!(b.edge_ids().any(|e| matches!(b.edge(e).curve, Some(Curve::Nurbs(_)))));
+    }
+
+    #[test]
+    fn a_flat_fill_of_a_rational_arc_welds_to_the_curved_side() {
+        // The quarter cylinder with its top a flat fill of the arc at z = 3 (rational) and the two
+        // radii back to the axis: one plane face, still 3π.
+        let mut patches = quarter_cylinder(std::f64::consts::FRAC_1_SQRT_2);
+        let h = 3.0;
+        let p = |x: f64, y: f64| Point3::new(x, y, h);
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let line = |a: Point3, b: Point3| FillCurve { degree: 1, knots: vec![0.0, 0.0, 1.0, 1.0], ctrl: vec![a, b], weights: None };
+        let top = Patch::PlanarFillCurves {
+            boundary: vec![
+                FillCurve { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], ctrl: vec![p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)], weights: Some(vec![1.0, w, 1.0]) },
+                line(p(0.0, 2.0), p(0.0, 0.0)),
+                line(p(0.0, 0.0), p(2.0, 0.0)),
+            ],
+        };
+        patches[2] = top;
+        let b = sewn(&patches, "s").unwrap();
+        assert!(check::check(&b).is_empty(), "{:?}", check::check(&b));
+        let v = yack_measure::volume(&b);
+        let want = 3.0 * std::f64::consts::PI;
+        assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+        let planes = b.face_ids().filter(|&f| matches!(b.face(f).surface, Surface::Plane(_))).count();
+        assert_eq!((planes, b.face_ids().count()), (1, 5));
     }
 
     #[test]

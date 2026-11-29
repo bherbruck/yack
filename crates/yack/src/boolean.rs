@@ -186,9 +186,9 @@ impl Solid {
             ladder::ladder(
                 op,
                 &[
-                    ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
-                    // native: the tool swept by yack-swept alone and taken away by yack's boolean;
-                    // nothing from cadrs
+                    // native first (bake-off doc/donors.md: the 11 cases it builds, all equal to
+                    // cadrs within 1e-9): the tool swept by yack-swept alone and taken away by
+                    // yack's boolean, nothing from cadrs; cadrs for what it declines
                     ladder::Rung {
                         name: "native",
                         run: &|| {
@@ -202,6 +202,7 @@ impl Solid {
                             })
                         },
                     },
+                    ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
                 ],
             )
         })

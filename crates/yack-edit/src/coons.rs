@@ -1,4 +1,4 @@
-// yack: the bilinearly blended Coons patch of four B-spline rails, as an exact B-spline net, and a face replaced by it.
+// yack: the bilinearly blended Coons patch of four B-spline rails, as an exact B-spline net, a face replaced by it, and the exact ruled patch from a point to a rational rail.
 //! [`coons`]: the Coons patch of a closed chain of four non-rational clamped B-spline rails laid
 //! end to end, `a`, `b`, `c`, `d`. Its u runs along `a` and its v along `d` reversed. The patch
 //! is three surfaces added together:
@@ -12,6 +12,7 @@
 //! basis: a Bézier rail by degree elevation, a rail of the same degree by inserting the other's
 //! knots. Rails of different degrees with more than one span are declined.
 //! [`fill_face`] puts the patch in a face's place through [`replace_face`].
+//! [`ruled_to_point`] is the cone from a point to a rational rail, exact in homogeneous form.
 
 use crate::{
     error::{Error, Result},
@@ -201,6 +202,32 @@ pub fn fill_face(b: &Brep, f: FaceId, rails: &[Rail], feature: &str) -> Result<B
     replace_face(b, f, &coons(rails)?, feature)
 }
 
+/// A clamped B-spline rail with a positive weight on each control point: a conic arc, among
+/// others.
+#[derive(Clone, Debug)]
+pub struct RationalRail {
+    pub degree: u32,
+    pub knots: Vec<f64>,
+    pub ctrl: Vec<Point3>,
+    pub weights: Vec<f64>,
+}
+
+/// The ruled patch from `apex` to `rail`, `(1 − v)·apex + v·rail(u)`, exactly: the net's v = 0 row
+/// is the apex repeated with the rail's weights, its v = 1 row the rail, so in homogeneous form
+/// each column is the line from `w_i·apex` to `w_i·P_i` and the quotient is the straight line from
+/// the apex to the rail's point. Rows along u (the rail), degree one in v; the v = 0 side is a
+/// pole. A cone over a circular arc is one. Declines a rail that is not a clamped B-spline, and a
+/// weight that is not positive.
+pub fn ruled_to_point(apex: Point3, rail: &RationalRail) -> Result<Patch> {
+    let b = Basis::of(&Rail { degree: rail.degree, knots: rail.knots.clone(), ctrl: rail.ctrl.clone() })?;
+    if rail.weights.len() != rail.ctrl.len() || rail.weights.iter().any(|&w| !(w.is_finite() && w > 0.0)) {
+        return decline("a ruled patch's rail needs one positive weight per control point");
+    }
+    let ctrl = rail.ctrl.iter().map(|&q| vec![apex, q]).collect();
+    let weights = rail.weights.iter().map(|&w| vec![w, w]).collect();
+    Ok(Patch::Bspline { degree: [rail.degree, 1], knots: [b.k, vec![0.0, 0.0, 1.0, 1.0]], ctrl, weights: Some(weights) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +312,33 @@ mod tests {
         assert_eq!(knots[0], vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
         let v = crate::measure::volume(&filled(&rails));
         assert!((v - 4400.0).abs() <= 1e-9 * 4400.0, "{v}");
+    }
+
+    #[test]
+    fn a_point_ruled_to_a_quarter_circle_is_a_cone() {
+        // Apex (0, 0, 6) over the quarter circle of radius 2 in z = 0 (weights 1, √½, 1): the
+        // cone x² + y² = (2·(6 − z)/6)², so at v the point is at height 6(1 − v) and radius 2v,
+        // and every point is on the cone for every u.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let rail = RationalRail { degree: 2, knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], ctrl: vec![p(2.0, 0.0, 0.0), p(2.0, 2.0, 0.0), p(0.0, 2.0, 0.0)], weights: vec![1.0, w, 1.0] };
+        let patch = ruled_to_point(p(0.0, 0.0, 6.0), &rail).unwrap();
+        let Patch::Bspline { degree, knots, ctrl, weights } = &patch else { panic!("a net") };
+        let d = |x: u32| usize::try_from(x).unwrap();
+        let wf: Vec<f64> = weights.as_ref().unwrap().iter().flatten().copied().collect();
+        let s = NurbsSurface::new((d(degree[0]), d(degree[1])), (knots[0].clone(), knots[1].clone()), (ctrl.len(), 2), ctrl.iter().flatten().copied().collect(), Some(wf)).unwrap();
+        for i in 0..=8 {
+            for j in 0..=4 {
+                let (u, v) = (f64::from(i) / 8.0, f64::from(j) / 4.0);
+                let q = s.eval(u, v);
+                let r = (q.x * q.x + q.y * q.y).sqrt();
+                assert!((q.z - 6.0 * (1.0 - v)).abs() <= 1e-12, "{q:?}");
+                assert!((r - 2.0 * v).abs() <= 1e-12, "{q:?} at {u} {v}");
+                assert!(q.x >= -1e-12 && q.y >= -1e-12);
+            }
+        }
+        // a weight that is not positive
+        let bad = RationalRail { weights: vec![1.0, 0.0, 1.0], ..rail };
+        assert!(matches!(ruled_to_point(p(0.0, 0.0, 6.0), &bad), Err(Error::Unsupported(_))));
     }
 
     #[test]

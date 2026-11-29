@@ -20,6 +20,9 @@ use crate::{
     topo::{Brep, CoedgeId, EdgeId, FaceId, PCurve, ShellId, SolidId, VertexId},
 };
 
+/// How far from 1 a direction's length may be and still be written as the unit it is meant to be.
+const UNIT_SLACK: f64 = 1e-12; // tol: round-off in a unit vector's length
+
 /// A STEP real: always with a decimal point, exponent in upper case.
 fn real(x: f64) -> String {
     let s = format!("{x:?}");
@@ -145,6 +148,23 @@ fn key(p: Vec3) -> [u64; 3] {
         id
     }
 
+    /// `d` as a `VECTOR`: a unit `DIRECTION` and `|d|` for its magnitude. STEP normalises a
+    /// direction, so a line `origin + t·d` written so keeps its parameter t (and the pcurves fitted
+    /// along it stay on it) whatever `|d|` is. A unit `d` is written as it always was.
+    fn vector(&mut self, d: Vec3) -> Result<usize> {
+        let len = d.norm();
+        if (len - 1.0).abs() <= UNIT_SLACK {
+            let id = self.direction(d);
+            return Ok(self.add(format!("VECTOR('',#{id},1.)")));
+        }
+        let Some(u) = d.unit().filter(|_| len.is_finite()) else {
+            let what = "STEP: a zero or non-finite line or extrusion direction";
+            return Err(Error::InvalidInput(what.into()));
+        };
+        let id = self.direction(u);
+        Ok(self.add(format!("VECTOR('',#{id},{})", real(len))))
+    }
+
     fn placement(&mut self, f: &Frame) -> Result<usize> {
         let o = self.point(f.origin)?;
         let z = self.direction(f.z);
@@ -178,8 +198,7 @@ fn key(p: Vec3) -> [u64; 3] {
         match c {
             Curve::Line(l) => {
                 let p = self.point(l.origin)?;
-                let d = self.direction(l.dir);
-                let v = self.add(format!("VECTOR('',#{d},1.)"));
+                let v = self.vector(l.dir)?;
                 Ok(self.add(format!("LINE('',#{p},#{v})")))
             }
             Curve::Circle(ci) => {
@@ -296,8 +315,7 @@ fn key(p: Vec3) -> [u64; 3] {
             }
             Surface::Extrusion(e) => {
                 let c = self.curve(&e.curve)?;
-                let d = self.direction(e.dir);
-                let v = self.add(format!("VECTOR('',#{d},1.)"));
+                let v = self.vector(e.dir)?;
                 Ok(self.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{c},#{v})")))
             }
             Surface::Revolution(r) => {

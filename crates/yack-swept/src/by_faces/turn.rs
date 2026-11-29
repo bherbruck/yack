@@ -250,6 +250,15 @@ pub(super) fn screw_stand(
         Surface::Cone(c) if parallel(c.frame.z) && on_axis(c.frame.origin) => {
             leans(face, parts, sweep)
         }
+        // A cone parallel to the axis, off it: on it the velocity is that at its own axis,
+        // `w = axis × (c − origin) + rise·axis`, plus a part along the turn round that axis,
+        // which its normal does not see; so it stands as it would to a slide along `w`.
+        Surface::Cone(c) if parallel(c.frame.z) => {
+            let w = axis.cross(c.frame.origin - origin) + axis * rise;
+            let dir =
+                w.unit().ok_or_else(|| Error::Unsupported("by faces: a still screw".into()))?;
+            super::cone_stand(face, parts, c, dir)
+        }
         Surface::Torus(t) if parallel(t.frame.z) && on_axis(t.frame.origin) => {
             Ok(Stand::Contact(Cut::Plane { origin: t.frame.origin, normal: axis }, None))
         }

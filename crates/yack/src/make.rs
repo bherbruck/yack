@@ -413,7 +413,7 @@ pub fn sweep_mitered(frame: &Frame, profile: &Profile, corners: &[Point3], close
         return Err(Error::invalid(op, "frame", "frame must sit on corners[0] with z along the first run"));
     }
     let cadrs = || engine_cadrs::sweep_mitered(op, frame, profile, corners, closed);
-    // yack-build's mitred sweep after cadrs, as "native" until a bake-off orders it; its sides are
+    // yack-build's mitred sweep first (bake-off doc/donors.md), then cadrs; its sides are
     // `seg:side` (beside their segments' own names), its ends `start` and `end` on an open path
     let native = || {
         let feature = engine::feature();
@@ -421,7 +421,7 @@ pub fn sweep_mitered(frame: &Frame, profile: &Profile, corners: &[Point3], close
         let made = yack_build::mitered::sweep_mitered(&engine::frame(frame), &engine::profile(op, profile, None)?, &path, closed, &feature);
         engine::invalid_declines(op, engine::made_as(&feature, op, &[("side", "seg:side")], made))
     };
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &cadrs }]))
 }
 
 /// The solid(s) the `patches` bound once sewn edge to edge: every patch's face built, their
@@ -472,7 +472,12 @@ fn native_patches(op: &'static str, patches: &[Patch]) -> Result<Vec<yack_build:
             Patch::Bezier { ctrl } => Ok(P::Bezier { ctrl: ctrl.iter().map(|row| row.iter().map(|&q| engine::p3(q)).collect()).collect() }),
             Patch::PlanarFill { boundary } => Ok(P::PlanarFill { boundary: chain(boundary)? }),
             Patch::Fill { boundary } => Ok(P::Fill { boundary: chain(boundary)? }),
-            Patch::Bspline { .. } => Err(unsupported("a B-spline patch is not sewn by the native rung")),
+            Patch::Bspline { degree, knots, ctrl, weights } => Ok(P::Bspline {
+                degree: *degree,
+                knots: knots.clone(),
+                ctrl: ctrl.iter().map(|row| row.iter().map(|&q| engine::p3(q)).collect()).collect(),
+                weights: weights.clone(),
+            }),
         })
         .collect()
 }
@@ -567,7 +572,20 @@ pub fn loft_through(frame: &Frame, sections: &[(f64, Profile)]) -> Result<Solid>
 /// ```
 pub fn loft_guided(sections: &[(Frame, Profile)], guides: &[Spline3]) -> Result<Solid> {
     let op = "loft_guided";
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::loft_guided(op, sections, guides) }]))
+    let cadrs = || engine_cadrs::loft_guided(op, sections, guides);
+    // yack-edit's guided loft after cadrs, as "native" until a bake-off orders it; its faces are
+    // `start`, `end` and `side_<k>` (the first section's k-th edge)
+    let native = || {
+        let feature = engine::feature();
+        let sections = sections.iter().map(|(f, p)| Ok((engine::frame(f), engine::profile(op, p, None)?))).collect::<Result<Vec<_>>>()?;
+        engine::invalid_declines(op, engine::made(&feature, op, yack_edit::guided_loft::loft_guided(&sections, &rails(guides), &feature)))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
+}
+
+/// Splines as yack-edit's rails: each one's degree, knots and control points, unplaced.
+fn rails(splines: &[Spline3]) -> Vec<yack_edit::coons::Rail> {
+    splines.iter().map(|s| yack_edit::coons::Rail { degree: s.degree(), knots: s.knots().to_vec(), ctrl: s.ctrl().iter().map(|&q| engine::p3(q)).collect() }).collect()
 }
 
 /// `profile` swept along a path of lines and arcs starting along the frame's z. A positive arc
@@ -839,8 +857,15 @@ pub fn sweep_scaled(frame: &Frame, profile: &Profile, path: &[PathPiece], twist:
 /// ```
 pub fn loft_to_point(frame: &Frame, profile: &Profile, apex: impl Into<Point3>, guides: &[Spline3]) -> Result<Solid> {
     let op = "loft_to_point";
-    let apex = apex.into().to_array();
-    cadrs_only(op, &|| engine_cadrs::loft_to_point(op, frame, profile, apex, guides))
+    let apex: Point3 = apex.into();
+    let cadrs = || engine_cadrs::loft_to_point(op, frame, profile, apex.to_array(), guides);
+    // yack-edit's guided loft to a point after cadrs, as "native" until a bake-off orders it
+    let native = || {
+        let feature = engine::feature();
+        let made = yack_edit::guided_loft::loft_to_point(&engine::frame(frame), &engine::profile(op, profile, None)?, engine::p3(apex), &rails(guides), &feature);
+        engine::invalid_declines(op, engine::made(&feature, op, made))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
 }
 
 impl Spline3 {
@@ -867,7 +892,17 @@ impl Spline3 {
     ) -> Result<Spline3> {
         let op = "Spline3::conical_helix";
         let (o, a, x) = (axis_point.into().to_array(), axis.into().to_array(), x.into().to_array());
-        let (knots, ctrl) = engine_cadrs::conical_helix(op, o, a, x, r0, r1, height, start.radians(), turns)?;
-        Spline3::new(5, knots, ctrl.into_iter().map(Point3::from).collect())
+        // cadrs's fit, then yack-build's (a clamped quintic within half the linear tolerance), as
+        // "native" until a bake-off orders it
+        let cadrs = || {
+            let (knots, ctrl) = engine_cadrs::conical_helix(op, o, a, x, r0, r1, height, start.radians(), turns)?;
+            Spline3::new(5, knots, ctrl.into_iter().map(Point3::from).collect())
+        };
+        let native = || {
+            let fit = yack_build::helix_fit::conical_helix(engine::p3(Point3::from(o)), engine::v3(crate::Vec3::from(a)), engine::v3(crate::Vec3::from(x)), r0, r1, height, start.radians(), turns)
+                .map_err(|e| engine::error(op, e))?;
+            Spline3::new(5, fit.knots, fit.ctrl.into_iter().map(engine::point).collect())
+        };
+        ladder::first(op, &[("cadrs", &cadrs), ("native", &native)])
     }
 }

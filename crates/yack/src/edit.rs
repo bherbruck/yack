@@ -121,7 +121,7 @@ impl Solid {
         }
         if let crate::Patch::Fill { boundary } = patch {
             let i = u64::from(face.index());
-            // yack-edit's Coons fill of four rails after cadrs, as "native" until a bake-off orders it
+            // yack-edit's Coons fill of four rails first (bake-off doc/donors.md), then cadrs
             let native = || {
                 let feature = engine::feature();
                 let f = self.sr_face(op, "face", face)?;
@@ -134,15 +134,15 @@ impl Solid {
             return firewall::op(op, &[self], || {
                 ladder::ladder(
                     op,
-                    &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::replace_face_fill(op, self, i, boundary) }, ladder::Rung { name: "native", run: &native }],
+                    &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &|| engine_cadrs::replace_face_fill(op, self, i, boundary) }],
                 )
             });
         }
         let (degree, [ku, kv], poles, weights) = crate::input::patch_net(op, patch)?;
         let d = degree.map(|x| usize::try_from(x).unwrap_or(usize::MAX));
         let i = u64::from(face.index());
-        // yack-edit's net replacement after cadrs, as "native" until a bake-off orders it; the face
-        // is renamed `<feature>.patch` beside its old names
+        // yack-edit's net replacement first (bake-off doc/donors.md), then cadrs; the face is
+        // renamed `<feature>.patch` beside its old names
         let native = || {
             let feature = engine::feature();
             let f = self.sr_face(op, "face", face)?;
@@ -162,11 +162,11 @@ impl Solid {
             ladder::ladder(
                 op,
                 &[
+                    ladder::Rung { name: "native", run: &native },
                     ladder::Rung {
                         name: "cadrs",
                         run: &|| engine_cadrs::op(op, self, |k, id| glue::replace_face(k, id, i, d, &ku, &kv, &poles, weights.as_deref())),
                     },
-                    ladder::Rung { name: "native", run: &native },
                 ],
             )
         })

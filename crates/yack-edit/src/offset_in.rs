@@ -59,6 +59,19 @@ pub(crate) fn creased_edges(b: &Brep, convex: bool) -> Vec<EdgeId> {
 /// where another round face would collapse (a rod, ball or tube no thicker than `d`), which
 /// changes the solid's topology.
 pub(crate) fn offset_inward(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
+    // Where the faces' moves refuse (a neck that parts, a flange that goes, a round that collapses),
+    // the shrink is built as the solid less the band within `d` of its boundary; the moves' own
+    // refusal stands if that declines too. A refusal of the input is never rescued.
+    match moved_inward(s, d, feature) {
+        Err(e @ (Error::Unsupported(_) | Error::InvalidResult(_) | Error::Numerical(_))) => {
+            crate::erode_band::erode(s, d, feature).map_err(|_| e)
+        }
+        r => r,
+    }
+}
+
+/// [`offset_inward`] by the faces' own moves.
+fn moved_inward(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     let by: BTreeMap<FaceId, f64> = s.face_ids().map(|f| (f, -d)).collect();
     let sharp = crate::tweak::drop_vanishing_rounds(s, &by)?.map(|(b, _)| b);
     let s = sharp.as_ref().unwrap_or(s);
@@ -277,8 +290,7 @@ mod tests {
             &[[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [14.0, 4.0], [14.0, 0.0], [24.0, 0.0], [24.0, 10.0], [14.0, 10.0], [14.0, 6.0], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]],
             6.0,
         );
-        assert!(matches!(crate::offset(&bell, -1.5, "o"), Err(Error::Unsupported(_))));
-        assert!(!thin_wall(&bell, 0.5));
+        assert!(thin_wall(&bell, 1.5) && !thin_wall(&bell, 0.5));
         let pts: Vec<Vec2> = (0..24)
             .map(|k| {
                 let a = std::f64::consts::TAU * f64::from(k) / 24.0;
@@ -375,7 +387,9 @@ mod tests {
                 Piece::Arc([c, _], d, t0, t1) => {
                     let f = |t: f64| 0.5 * d * (c * c * t.sin() + c * d * (t + t.sin() * t.cos()) + d * d * (t.sin() - t.sin().powi(3) / 3.0));
                     v += f(t1) - f(t0);
-                    a += d * (c * (t1 - t0) + d * (t1.sin() - t0.sin()));
+                    // An arc's length counts whichever way it runs.
+                    let way = (t1 - t0).signum();
+                    a += way * d * (c * (t1 - t0) + d * (t1.sin() - t0.sin()));
                 }
             }
         }
@@ -455,8 +469,16 @@ mod tests {
         };
         let axes = Frame::from_axis(crate::math::Vec3::ZERO, crate::math::Vec3::Z).unwrap();
         let puck = crate::sweep::revolve(&profile, &Frame::new(crate::math::Vec3::ZERO, -axes.y, axes.x).unwrap(), crate::math::Vec3::ZERO, axes.z, std::f64::consts::TAU, "c").unwrap();
-        let e = crate::offset(&puck, -2.0, "o").unwrap_err();
+        let by: BTreeMap<FaceId, f64> = puck.face_ids().map(|f| (f, -2.0)).collect();
+        let e = crate::tweak::drop_vanishing_rounds(&puck, &by).unwrap_err();
         assert!(matches!(&e, Error::Unsupported(m) if m.contains("not tangent")), "{e}");
+        // The shrink itself is the band's: every point 2 inside the cut puck. The cut's ends lie
+        // 2.6 from the corner (4, 8) of the shrunk drum and its centre further, so that drum, radius
+        // 4 from z = 2 to 8, is all of it.
+        let o = crate::offset(&puck, -2.0, "o").unwrap();
+        close(measure::volume(&o), PI * 16.0 * 6.0);
+        close(measure::area(&o), 2.0 * PI * 16.0 + 2.0 * PI * 4.0 * 6.0);
+        assert!(crate::check::check(&o).is_empty());
     }
 
     #[test]
@@ -473,8 +495,66 @@ mod tests {
         let puck = blend::fillet_edges(&puck, &rim, 2.0, "r").unwrap();
         let boss = crate::primitive::cylinder(&Frame::WORLD.translated(crate::math::Vec3::new(0.0, 0.0, 9.9)), 4.5, 1.1, "b").unwrap();
         let bossed = crate::boolean::union(&puck, &boss).unwrap();
-        let e = crate::offset(&bossed, -3.0, "o").unwrap_err();
+        let by: BTreeMap<FaceId, f64> = bossed.face_ids().map(|f| (f, -3.0)).collect();
+        let e = crate::tweak::drop_vanishing_rounds(&bossed, &by).unwrap_err();
         assert!(matches!(&e, Error::Unsupported(m) if m.contains("round")), "{e}");
+        // The shrink itself the band builds. Its volume by a second route: the half section's
+        // points at least 3 from its boundary (the axis is none: its mirror is never nearer), row
+        // by row in z, each row out to where that distance first falls under 3, by bisection; then
+        // 2π∫ρ²/2 dz by Simpson. The section: foot, side to the round's start, the round of 2 about
+        // (4, 8) up to where the boss's side ρ = 4.5 meets it, that side, the boss's top.
+        let o = crate::offset(&bossed, -3.0, "o").unwrap();
+        assert!(crate::check::check(&o).is_empty() && o.face_ids().all(|f| !o.face(f).names.is_empty()));
+        let foot = 8.0 + (4.0f64 - 0.25).sqrt();
+        let seg = |q: Vec2, a: Vec2, b: Vec2| {
+            let d = b - a;
+            let s = ((q - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+            (a + d * s).dist(q)
+        };
+        let (c, top) = (Vec2::new(4.0, 8.0), (foot - 8.0f64).atan2(0.5));
+        let arc = |q: Vec2| {
+            let w = q - c;
+            let ang = w.y.atan2(w.x);
+            if (0.0..=top).contains(&ang) { (w.norm() - 2.0).abs() } else { q.dist(Vec2::new(6.0, 8.0)).min(q.dist(Vec2::new(4.5, foot))) }
+        };
+        let near = |q: Vec2| {
+            [
+                seg(q, Vec2::new(0.0, 0.0), Vec2::new(6.0, 0.0)),
+                seg(q, Vec2::new(6.0, 0.0), Vec2::new(6.0, 8.0)),
+                arc(q),
+                seg(q, Vec2::new(4.5, foot), Vec2::new(4.5, 11.0)),
+                seg(q, Vec2::new(4.5, 11.0), Vec2::new(0.0, 11.0)),
+            ]
+            .into_iter()
+            .fold(f64::INFINITY, f64::min)
+        };
+        let reach = |z: f64| {
+            if near(Vec2::new(0.0, z)) < 3.0 {
+                return 0.0;
+            }
+            let (mut lo, mut hi) = (0.0, 6.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if near(Vec2::new(mid, z)) >= 3.0 { lo = mid } else { hi = mid }
+            }
+            lo
+        };
+        // The body runs from the foot moved up 3 to the boss's top moved down 3, z 3 to 8, where
+        // its rows start and stop at once: Simpson over just that span, no jump inside it.
+        let (z0, z1) = (3.0, 8.0);
+        let n = 6000;
+        let h = (z1 - z0) / f64::from(n);
+        let v: f64 = (0..=n)
+            .map(|i| {
+                let r = reach(z0 + h * f64::from(i));
+                PI * r * r * if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 }
+            })
+            .sum::<f64>()
+            * h
+            / 3.0;
+        // The rows' ends kink where the nearest feature changes; Simpson on 6000 rows holds to about
+        // 5e-9 here (it moves by 7e-7 mm³ from 6000 to 60000 rows).
+        assert!((measure::volume(&o) - v).abs() < 1e-7 * v, "{} against {v}", measure::volume(&o));
     }
 
     #[test]
@@ -569,12 +649,144 @@ mod tests {
     }
 
     #[test]
+    fn a_flanged_drum_shrunk_past_its_flange_keeps_a_ridge() {
+        // A drum of radius 8 from z = 0 to 6, a flange out to radius 11 from z = 2.2 to 3.8,
+        // shrunk by 1. Every point of the flange is within 0.8 of its faces, so it goes; the drum
+        // shrinks to radius 7, z 1 to 5, sharp at its rims; where the flange met it, tubes of 1
+        // about its root circles (8, 2.2) and (8, 3.8) leave a ridge out to where they cross,
+        // (7.4, 3). Its half section, by Pappus.
+        let at = |z: f64| Frame::WORLD.translated(crate::math::Vec3::new(0.0, 0.0, z));
+        let drum = crate::boolean::union(
+            &crate::primitive::cylinder(&Frame::WORLD, 8.0, 6.0, "d").unwrap(),
+            &crate::primitive::cylinder(&at(2.2), 11.0, 1.6, "f").unwrap(),
+        )
+        .unwrap();
+        let o = crate::offset(&drum, -1.0, "o").unwrap();
+        let (v, a) = ridge_drum();
+        // A second route: the drum 7 × 4 and the ridge by Pappus on its own, its section between
+        // ρ = 7 and the two arcs, 2π∫∫ρ, by Simpson's rule in z (smooth on each half).
+        let ridge = |z: f64| {
+            // The ridge's outer edge at height z: the arc about (8, 2.2) below z = 3, about (8, 3.8) above.
+            let c = if z <= 3.0 { 2.2 } else { 3.8 };
+            8.0 - (1.0 - (z - c) * (z - c)).sqrt()
+        };
+        let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+            let n = 2000;
+            let h = (b - a) / f64::from(n);
+            (0..=n).map(|i| f(a + h * f64::from(i)) * if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 }).sum::<f64>() * h / 3.0
+        };
+        let shell = |z: f64| PI * (ridge(z) * ridge(z) - 49.0);
+        let v2 = PI * 49.0 * 4.0 + simpson(&shell, 2.2, 3.0) + simpson(&shell, 3.0, 3.8);
+        close(v, v2);
+        close(measure::volume(&o), v);
+        close(measure::area(&o), a);
+        assert!(crate::check::check(&o).is_empty());
+        assert!(o.face_ids().all(|f| !o.face(f).names.is_empty()));
+    }
+
+    /// The flanged drum shrunk by 1, its half section: the side at radius 7 from z = 1 up to the
+    /// arc of 1 about (8, 2.2), which runs from (7, 2.2) up and out to (7.4, 3), the arc of 1 about
+    /// (8, 3.8) on from there to (7, 3.8), the side on to z = 5, the top.
+    fn ridge_drum() -> (f64, f64) {
+        // Angles about each centre: (7, 2.2) is π from (8, 2.2), and (7.4, 3) is at (−0.6, 0.8),
+        // so the lower arc turns from π back to atan2(0.8, −0.6), clockwise; the upper one from
+        // atan2(−0.8, −0.6) on to π, clockwise too.
+        let lo = 0.8f64.atan2(-0.6);
+        let hi = (-0.8f64).atan2(-0.6);
+        turned(&[
+            Piece::Line([0.0, 1.0], [7.0, 1.0]),
+            Piece::Line([7.0, 1.0], [7.0, 2.2]),
+            Piece::Arc([8.0, 2.2], 1.0, PI, lo),
+            Piece::Arc([8.0, 3.8], 1.0, hi + 2.0 * PI, PI),
+            Piece::Line([7.0, 3.8], [7.0, 5.0]),
+            Piece::Line([7.0, 5.0], [0.0, 5.0]),
+        ])
+    }
+
+    #[test]
+    fn a_dumbbell_shrunk_past_its_neck_splits_in_two() {
+        // brep-bench offset/dumbbell-split: two 10 × 10 squares joined by a neck 4 long and 2 wide,
+        // 6 tall, shrunk by 1.5. The neck goes and two bodies are left (the case keeps both), each
+        // 3 tall: the square 7 × 7 and a bulge towards the lost neck between arcs of 1.5 about the
+        // neck's corners (10, 4) and (10, 6), which leave x = 8.5 at y = 4 and y = 6 and meet at
+        // (10 − √5/2, 5). The bulge: the strip 8.5..x, 4..6 under those arcs, by its own integral.
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [14.0, 4.0], [14.0, 0.0], [24.0, 0.0], [24.0, 10.0], [14.0, 10.0], [14.0, 6.0], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0]];
+        let bell = prism(&pts, 6.0);
+        let o = crate::offset(&bell, -1.5, "o").unwrap();
+        // The bulge over x from 8.5 to 10 − √5/2: between y = 4 + s and 6 − s, s = √(2.25 − u²) with
+        // u = x − 10, so its area is 2(1.5 − √5/2) − 2∫s du, by the antiderivative of √(r² − u²).
+        let r = 1.5f64;
+        let prim = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * (u / r).asin());
+        let (u0, u1) = (-1.5, -(5f64.sqrt()) / 2.0);
+        let bulge = 2.0 * (1.5 - 5f64.sqrt() / 2.0) - 2.0 * (prim(u1) - prim(u0));
+        let section = 49.0 + bulge;
+        // Its outline: the square's three full sides (21), the side x = 8.5 less the mouth (7 − 2),
+        // and the two arcs, each from the angle π to atan2(1, −√5/2) about its corner.
+        let arc = 1.5 * (PI - 1f64.atan2(-(5f64.sqrt()) / 2.0));
+        let run = 21.0 + 5.0 + 2.0 * arc;
+        // A second route to the section: Green's ∮x dy round its outline, the left body's lines and
+        // its two arcs (about (10, 4) from π down to the meeting angle, about (10, 6) on to π).
+        let meet = 1f64.atan2(-(5f64.sqrt()) / 2.0);
+        let line = |a: [f64; 2], b: [f64; 2]| 0.5 * (a[0] + b[0]) * (b[1] - a[1]);
+        let arc = |c: [f64; 2], t0: f64, t1: f64| {
+            // ∫ x dy with x = cx + r cos t, y = cy + r sin t: r∫(cx + r cos t) cos t dt.
+            let f = |t: f64| r * (c[0] * t.sin() + r * 0.5 * (t + t.sin() * t.cos()));
+            f(t1) - f(t0)
+        };
+        let green = line([1.5, 1.5], [8.5, 1.5]) + line([8.5, 1.5], [8.5, 4.0]) + arc([10.0, 4.0], PI, meet)
+            + arc([10.0, 6.0], -meet, -PI) + line([8.5, 6.0], [8.5, 8.5]) + line([8.5, 8.5], [1.5, 8.5]) + line([1.5, 8.5], [1.5, 1.5]);
+        close(green, section);
+        close(measure::volume(&o), 2.0 * 3.0 * section);
+        close(measure::area(&o), 2.0 * (2.0 * section + 3.0 * run));
+        // The case: "The neck disappears, leaving two separate bodies; keep both." Two shells of one
+        // solid, the checker clean on it, every face named.
+        assert_eq!(o.shell_ids().count(), 2);
+        assert!(crate::check::check(&o).is_empty());
+        assert!(o.face_ids().all(|f| !o.face(f).names.is_empty()));
+    }
+
+    #[test]
+    fn a_shrink_built_from_the_band_agrees_with_the_moves() {
+        // A stepped puck, its root rounded 0.5, shrunk by 1: the faces' moves build it (the root
+        // round grows to 1.5), and so does the band, whose slab over the root round reaches past
+        // the round's centre and is clipped there. The two routes agree.
+        let at = |z: f64| Frame::WORLD.translated(crate::math::Vec3::new(0.0, 0.0, z));
+        let sharp = crate::boolean::union(
+            &crate::primitive::cylinder(&Frame::WORLD, 6.0, 4.0, "p").unwrap(),
+            &crate::primitive::cylinder(&at(4.0), 3.0, 4.0, "b").unwrap(),
+        )
+        .unwrap();
+        let root = concave_edges(&sharp);
+        let rooted = blend::fillet_edges(&sharp, &root, 0.5, "r").unwrap();
+        let moved = crate::offset(&rooted, -1.0, "o").unwrap();
+        let banded = crate::erode_band::erode(&rooted, 1.0, "o").unwrap();
+        close(measure::volume(&banded), measure::volume(&moved));
+        close(measure::area(&banded), measure::area(&moved));
+        assert!(crate::check::check(&banded).is_empty());
+    }
+
+    #[test]
+    fn a_shrink_the_band_cannot_build_declines() {
+        // A prism on a spline outline: neither plane faces nor a turned solid.
+        let pts: Vec<Vec2> = (0..12)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 12.0;
+                Vec2::new(6.0 * a.cos(), 4.0 * a.sin())
+            })
+            .collect();
+        let outline = crate::profile::Profile::points(&pts, crate::profile::PointsInterp::PeriodicSpline, "wall").unwrap();
+        let can = crate::sweep::extrude(&outline, &Frame::WORLD, 5.0, "can").unwrap();
+        assert!(matches!(crate::erode_band::erode(&can, 1.0, "o"), Err(Error::Unsupported(_))));
+    }
+
+    #[test]
     fn an_inward_offset_that_eats_a_rod_declines() {
         // A rod of radius 1, 10 long: offset −0.5 is the rod of radius 0.5, 9 long; offset −1.5
-        // leaves nothing of its round face, a topology change this rung declines.
+        // leaves nothing of it: the faces' moves decline the collapse, and the band takes it all.
         let rod = crate::primitive::cylinder(&Frame::WORLD, 1.0, 10.0, "rod").unwrap();
         close(measure::volume(&crate::offset(&rod, -0.5, "o").unwrap()), PI * 0.25 * 9.0);
-        assert!(matches!(crate::offset(&rod, -1.5, "o"), Err(Error::Unsupported(_))));
+        assert!(matches!(moved_inward(&rod, 1.5, "o"), Err(Error::Unsupported(_))));
+        assert!(crate::offset(&rod, -1.5, "o").map_or(true, |o| o.face_ids().count() == 0));
     }
 
     /// Not a check: what following an inward offset through its vanishing rounds gives on the

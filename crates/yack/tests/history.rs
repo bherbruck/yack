@@ -1007,3 +1007,32 @@ fn the_native_cut_swept_rung_names_its_faces_for_history() -> Result<()> {
     assert!(found.is_empty(), "cut_swept: {found:?}");
     Ok(())
 }
+
+
+/// The bull-nose groove's tool swept natively (slide 20, a quarter turn about a point 10 off, slide
+/// 20) under `force_op`: every face with a History origin (invariant 3), and Pappus's volume
+/// `V_mill + A·L`, `L = 40 + 5π` the path of the axis, `A` the mill's axial section.
+#[cfg(feature = "bakeoff")]
+#[test]
+fn the_native_swept_rung_names_a_bull_nose_swept_through_a_corner() -> Result<()> {
+    use std::f64::consts::PI;
+    use yack::bakeoff::{Engine, built_by, force, force_op};
+    let mill = cylinder(&Frame::at([0.0, 0.0, -1.5]), 2.0, 6.5)?;
+    let mill = mill.fillet(&[mill.edge_at([0.0, 2.0, -1.5])?], 0.5)?;
+    let turn = Motion::turn([20.0, 10.0, 0.0], [0.0, 0.0, 1.0], rad(0.0), deg(90.0));
+    let m = Motion::then(vec![Motion::slide([20.0, 0.0, 0.0]), turn, Motion::slide([0.0, 20.0, 0.0])]);
+    force_op("swept", Engine::Native);
+    let made = mill.swept(&m);
+    force(Engine::Both);
+    let s = made?;
+    assert_eq!(built_by(&s), "native");
+    let found = audit("swept", &[&mill], &s);
+    assert!(found.is_empty(), "swept: {found:?}");
+    let corner = 0.25 * (1.0 - PI / 4.0);
+    let d = 0.5 * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    let v_mill = PI * 4.0 * 6.5 - 2.0 * PI * (2.0 - d) * corner;
+    let a = 4.0 * 6.5 - 2.0 * corner;
+    let want = v_mill + a * (40.0 + 5.0 * PI);
+    assert!((s.volume() - want).abs() <= 1e-9 * want, "volume {} against {want}", s.volume());
+    Ok(())
+}

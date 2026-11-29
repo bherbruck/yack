@@ -36,7 +36,7 @@ pub fn grow_turned(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     };
     let mut pieces: Vec<Brep> = vec![s.clone()];
     for (n, f) in s.face_ids().enumerate() {
-        let region = slab(s, f, d, (o, k), &at).ok_or_else(|| no("a face it cannot sweep"))?;
+        let region = slab(s, f, (0.0, d), (o, k), &at).ok_or_else(|| no("a face it cannot sweep"))?;
         pieces.push(turn(&region, (o, k), &format!("grown_f{n}"), feature)?);
     }
     for (n, e) in s.edge_ids().enumerate() {
@@ -72,6 +72,54 @@ pub fn grow_turned(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     }
     let refs: Vec<&Brep> = pieces.iter().collect();
     boolean::union_all(&refs)
+}
+
+/// The points within `d` of the boundary of `s`, a solid turned about one axis: a two-sided slab
+/// over each face, a tube about each rail and a ball at each point on the axis, their union. The
+/// boundary lies strictly inside it, so taking it from the solid meets no face of the solid.
+pub(crate) fn turned_band(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
+    let no = |why: &str| Error::Unsupported(format!("a turned solid's boundary band: {why}"));
+    let (o, k) = axis(s).ok_or_else(|| no("no single axis the faces turn about"))?;
+    let at = |p: Point3| {
+        let q = p - o;
+        let z = q.dot(k);
+        Vec2::new((q - k * z).norm(), z)
+    };
+    let mut pieces: Vec<Brep> = Vec::new();
+    for f in s.face_ids() {
+        let region = slab(s, f, (d, d), (o, k), &at).ok_or_else(|| no("a face it cannot sweep"))?;
+        pieces.push(named_all(turn(&region, (o, k), "band", feature)?, s.face(f).names.clone()));
+    }
+    for e in s.edge_ids() {
+        let x = s.edge(e);
+        match &x.curve {
+            None => {
+                let tip = s.vertex(x.start).point;
+                let ball = yack_build::primitive::sphere(&Frame::WORLD.translated(tip), d, feature)?;
+                pieces.push(named_all(ball, [crate::topo::FaceName::new(feature, format!("corner_v{}", x.start.index()))].into()));
+            }
+            Some(Curve::Circle(c)) if c.frame.z.cross(k).norm() <= tol::TANGENT && at(c.frame.origin).x <= tol::LINEAR => {
+                let ring = turn(&tube(at(c.frame.origin + c.frame.x * c.radius), d), (o, k), "band", feature)?;
+                pieces.push(named_all(ring, [crate::topo::FaceName::new(feature, format!("round_e{}", e.index()))].into()));
+            }
+            Some(_) => {
+                let &[cf, cg] = s.edge_uses(e) else { return Err(no("an edge not between two faces")) };
+                if s.coedge_face(cf) != s.coedge_face(cg) {
+                    return Err(no("an edge that is no circle about the axis"));
+                }
+            }
+        }
+    }
+    let refs: Vec<&Brep> = pieces.iter().collect();
+    boolean::union_all(&refs)
+}
+
+/// `piece` with every face named `names`: a band's piece carries what swept it.
+pub(crate) fn named_all(mut piece: Brep, names: std::collections::BTreeSet<crate::topo::FaceName>) -> Brep {
+    for f in piece.face_ids().collect::<Vec<_>>() {
+        piece.set_face_names(f, names.clone());
+    }
+    piece
 }
 
 /// The axis every face turns about: a point on it and its direction, from the first curved face.
@@ -116,10 +164,11 @@ fn tube(centre: Vec2, d: f64) -> Vec<Piece> {
     vec![Piece::Arc(centre, d, -top, 2.0 * top), Piece::Line(Vec2::new(0.0, centre.y + h), Vec2::new(0.0, centre.y - h))]
 }
 
-/// Face `f`'s slab in the meridian half plane: the face's meridian piece swept `d` along its
-/// outward normal. `None` for a face it does not know or a concave curve the sweep takes past its
-/// centre.
-fn slab(s: &Brep, f: FaceId, d: f64, (o, k): (Point3, Vec3), at: &dyn Fn(Point3) -> Vec2) -> Option<Vec<Piece>> {
+/// Face `f`'s slab in the meridian half plane: the face's meridian piece swept from `back` against
+/// its outward normal to `d` along it. `None` for a face it does not know, or a concave curve a
+/// growth (`back` 0) takes past its centre; a band (`back` = `d`) clips there at the centre, which
+/// is still every point that near the arc.
+fn slab(s: &Brep, f: FaceId, (back, d): (f64, f64), (o, k): (Point3, Vec3), at: &dyn Fn(Point3) -> Vec2) -> Option<Vec<Piece>> {
     let face = s.face(f);
     // The face's rails (circles about the axis) and tips (on it), in the half plane.
     let mut ends: Vec<Vec2> = Vec::new();
@@ -150,9 +199,10 @@ fn slab(s: &Brep, f: FaceId, d: f64, (o, k): (Point3, Vec3), at: &dyn Fn(Point3)
     let n = Vec2::new(n3.dot(radial), n3.dot(k));
     let quad = |a: Vec2, b: Vec2| {
         let (a2, b2) = (a + n * d, b + n * d);
+        let (a1, b1) = (a - n * back, b - n * back);
         // Clipped at the axis where a hole's wall sweeps across it.
         let clip = |v: Vec2| Vec2::new(v.x.max(0.0), v.y);
-        let pts = [a, b, clip(b2), clip(a2)];
+        let pts = [clip(a1), clip(b1), clip(b2), clip(a2)];
         let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(u, v)| u.x * v.y - v.x * u.y).sum();
         let pts: Vec<Vec2> = if area < 0.0 { pts.iter().rev().copied().collect() } else { pts.to_vec() };
         pts.iter()
@@ -185,13 +235,23 @@ fn slab(s: &Brep, f: FaceId, d: f64, (o, k): (Point3, Vec3), at: &dyn Fn(Point3)
             let wrap = |t: f64| (t - ta).rem_euclid(TAU);
             let (from, sweep) = if wrap(tm) < wrap(tb) { (ta, wrap(tb)) } else { (tb, (ta - tb).rem_euclid(TAU)) };
             let convex = !face.reversed;
-            let (r0, r1) = if convex { (r, r + d) } else { (r - d, r) };
-            if r0 <= tol::LINEAR || sweep <= 0.0 || sweep >= PI * 2.0 - tol::ANGULAR {
+            let (r0, r1) = if convex { (r - back, r + d) } else { (r - d, r + back) };
+            // A growth may not pass a concave curve's centre; a band clips there.
+            let r0 = if back > 0.0 { r0.max(0.0) } else { r0 };
+            if (back <= 0.0 && r0 <= tol::LINEAR) || sweep <= 0.0 || sweep >= PI * 2.0 - tol::ANGULAR {
                 return None;
             }
             let pt = |rad: f64, t: f64| centre + Vec2::new(t.cos(), t.sin()) * rad;
             if (0..=16).any(|i| pt(r1, from + sweep * f64::from(i) / 16.0).x < -tol::LINEAR) {
                 return None;
+            }
+            if r0 <= tol::LINEAR {
+                // The sector of the disc: the arc, then in to the centre and out again.
+                return Some(vec![
+                    Piece::Arc(centre, r1, from, sweep),
+                    Piece::Line(pt(r1, from + sweep), centre),
+                    Piece::Line(centre, pt(r1, from)),
+                ]);
             }
             Some(vec![
                 Piece::Arc(centre, r1, from, sweep),

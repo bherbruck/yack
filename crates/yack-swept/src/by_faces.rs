@@ -530,8 +530,10 @@ fn leans(face: &PartFace, parts: &Parts, sweep: &Sweep) -> Result<Stand> {
         Ok(Stand::Trails)
     } else {
         Err(Error::Unsupported(format!(
-            "by faces: a {} face that leans both ways after its split",
-            face.surface.kind()
+            "by faces: a {} face that leans both ways after its split (its normal's lean on the \
+             motion inside it from {least:.2e} to {most:.2e}, {n} samples)",
+            face.surface.kind(),
+            n = face.loops.iter().flatten().count() * 3
         )))
     }
 }
@@ -916,7 +918,7 @@ fn prism(parts: &Parts, ks: &[usize], sweep: &Sweep) -> Result<Brep> {
         // A whole turn of a piece square to the axis sweeps an annulus (a disc where the piece
         // reaches the axis): bounded by its ends' rails, not by the piece, which would be a slit.
         let loops = match (&surface, sweep.whole()) {
-            (Surface::Plane(_), true) => annulus(&p, sweep, (piece.start, piece.end), flip)?,
+            (Surface::Plane(_), true) => annulus(&p, sweep, first, last)?,
             _ => vec![loop_],
         };
         faces.push(PartFace {
@@ -932,31 +934,24 @@ fn prism(parts: &Parts, ks: &[usize], sweep: &Sweep) -> Result<Brep> {
 }
 
 /// The loops of the annulus (or disc) a piece square to a whole turn's axis sweeps, its outer
-/// loop first: its ends' rails, each a whole circle counter-clockwise about the axis, run so that
-/// the face (its natural normal the axis, against it when `flip`) lies on their left.
-fn annulus(
-    p: &Prism,
-    sweep: &Sweep,
-    ends: (usize, usize),
-    flip: bool,
-) -> Result<Vec<Vec<(usize, bool)>>> {
+/// loop first: the rails of its ends, each run as the piece's other sides run them (the rail where
+/// the face's loop leaves the piece, `last`, as it is; the one where it enters, `first`, against
+/// it), so that each rail's two faces run it opposite ways whatever the face's own facing.
+fn annulus(p: &Prism, sweep: &Sweep, first: usize, last: usize) -> Result<Vec<Vec<(usize, bool)>>> {
     let How::Turn { origin, axis, .. } = sweep.how else {
         return Err(missing("turn"));
     };
-    let reach = |k: usize| -> Result<(f64, Option<usize>)> {
-        let pair = p.at(k)?;
-        let q = *p.out.points.get(pair.start).ok_or_else(|| missing("point"))?;
-        Ok(((q - origin).cross(axis).norm(), pair.rail))
+    let reach = |k: usize| -> Result<f64> {
+        let q = *p.out.points.get(p.at(k)?.start).ok_or_else(|| missing("point"))?;
+        Ok((q - origin).cross(axis).norm())
     };
-    let (mut outer, mut inner) = (reach(ends.0)?, reach(ends.1)?);
-    if inner.0 > outer.0 {
-        std::mem::swap(&mut outer, &mut inner);
-    }
-    // Seen down the axis the outer rail runs as it is and the inner against it; seen from the
-    // other side, the other way round.
-    let outer = outer.1.ok_or_else(|| missing("rail"))?;
-    let mut loops = vec![vec![(outer, flip)]];
-    loops.extend(inner.1.map(|r| vec![(r, !flip)]));
+    let leave = p.at(last)?.rail.map(|r| (r, false));
+    let enter = p.at(first)?.rail.map(|r| (r, true));
+    let (outer, inner) =
+        if reach(last)? >= reach(first)? { (leave, enter) } else { (enter, leave) };
+    let outer = outer.ok_or_else(|| missing("rail"))?;
+    let mut loops = vec![vec![outer]];
+    loops.extend(inner.map(|use_| vec![use_]));
     Ok(loops)
 }
 

@@ -15,19 +15,100 @@
 //! planes' regions made faces ([`region`]), the graph ([`graph`]), the fits ([`fit`]) and the zeros ([`zeros`]).
 
 pub(crate) mod charmap;
+mod edges;
+mod faces;
 pub(crate) mod fit;
 pub(crate) mod graph;
 pub(crate) mod region;
 pub(crate) mod zeros;
 
-use yack_base::kernel::{Error, Result};
-use yack_boolean::pieces::PieceGeom;
-use yack_geom::Surface;
-use yack_math::kernel::{Point3, Transform, Vec3};
-use yack_topo::domain::Domain;
-use yack_topo::{Brep, FaceId, face_domain};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use yack_base::kernel::{Error, Result};
+use yack_boolean::pieces::{OutFace, PieceGeom, assemble};
+use yack_geom::{Curve, Surface};
+use yack_math::kernel::{Point3, Transform, Vec2, Vec3};
+use yack_tol as tol;
+use yack_topo::domain::{Domain, Trim};
+use yack_topo::{Brep, CoedgeId, EdgeId, FaceId, face_domain};
+
+use super::cut::{self, Cut};
 use super::motion::{Motion, Twist};
+
+/// Most halvings of the motion where its sweep runs into itself.
+const DEPTH: usize = 2;
+
+/// The solid `body` passes through as `motion` carries it.
+pub(crate) fn sweep(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> {
+    // Where a face moves within its own surface for an instant, the side of it the motion carries
+    // outward changes over at once; the sweep is the union of the sweeps either side.
+    let mut stops = vec![0.0];
+    stops.extend(stills(body, motion));
+    stops.push(1.0);
+    let mut out: Option<Brep> = None;
+    let last = stops.len().saturating_sub(2);
+    // A face may move within its own surface where the motion starts or stops, too.
+    let held_at = |tau: f64| body.face_ids().any(|f| held(body, motion, f, tau));
+    let ends = (held_at(0.0), held_at(1.0));
+    for (i, w) in stops.windows(2).enumerate() {
+        let &[a, b] = w else { continue };
+        let span = Span { at: (a, b), held: (i > 0 || ends.0, i < last || ends.1) };
+        let part = within(body, motion, feature, span, 0)?;
+        out = Some(match out {
+            None => part,
+            Some(o) => union(&o, &part)?,
+        });
+    }
+    out.ok_or_else(|| Error::Numerical("a sweep over no motion".into()))
+}
+
+/// The union of two parts of a sweep.
+fn union(a: &Brep, b: &Brep) -> Result<Brep> {
+    yack_boolean::union(a, b)
+}
+
+/// The sweep over `span` of the motion. Where its boundary runs into itself, it is the body at the
+/// span's start united with what each face sweeps where the motion carries it outward (a point the
+/// body reaches is in it at the start or is crossed by such a face on the way), and where one of
+/// those runs into itself too, the union of the sweeps over the span's two halves.
+fn within(body: &Brep, motion: &Motion, feature: &str, whole: Span, depth: usize) -> Result<Brep> {
+    let span = whole.at;
+    let mut ctx = Ctx::new(body, motion, whole)?;
+    ctx.laterals(feature)?;
+    // A face that folds back on itself cannot bound the whole: what the faces moving outward
+    // sweep is united instead.
+    if !ctx.sides.iter().any(|s| s.whole && s.folds) {
+        match ctx.assemble(None) {
+            Err(Error::InvalidResult(_)) => {}
+            other => return other,
+        }
+    }
+    let mut parts = Vec::new();
+    for f in 0..ctx.faces.len() {
+        if !ctx.moves_out(f) {
+            continue;
+        }
+        match ctx.assemble(Some(f)) {
+            Ok(b) => parts.push(b),
+            Err(Error::InvalidResult(_)) if depth < DEPTH => {
+                let mid = 0.5 * (span.0 + span.1);
+                let first = Span { at: (span.0, mid), held: (whole.held.0, false) };
+                let second = Span { at: (mid, span.1), held: (false, whole.held.1) };
+                let a = within(body, motion, feature, first, depth + 1)?;
+                let b = within(body, motion, feature, second, depth + 1)?;
+                return union(&a, &b);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut out = body.clone();
+    out.transform(&ctx.pose(span.0));
+    for p in &parts {
+        out = union(&out, p)?;
+    }
+    Ok(out)
+}
 
 /// A face of the body: its surface, which way is out, its domain, whether the motion keeps it in
 /// its own surface throughout.
@@ -37,6 +118,37 @@ pub(crate) struct Face {
     pub out: f64,
     pub dom: Domain,
     pub still: bool,
+}
+
+/// An edge of the body: its curve and ends, and each of its coedges with its face's index.
+pub(crate) struct Edge {
+    pub id: EdgeId,
+    pub curve: Curve,
+    pub range: (f64, f64),
+    pub v0: usize,
+    pub v1: usize,
+    pub sides: Vec<(CoedgeId, usize)>,
+}
+
+/// A piece of curve where a face grazes the motion along an edge: its points in the edge's plane
+/// of (τ, edge parameter), the face, and the piece of the result it is.
+pub(crate) struct Graze {
+    pub edge: usize,
+    pub face: usize,
+    pub pts: Vec<Vec2>,
+    pub piece: usize,
+    pub ends: (usize, usize),
+}
+
+/// A swept face: the body face whose outward-moving part's sweep it bounds, faced out of that
+/// sweep, and whether it bounds the whole sweep too (an edge's face where just one face beside the
+/// edge moves outward, or a grazing curve's).
+pub(crate) struct Side {
+    pub face: OutFace,
+    pub owner: usize,
+    pub whole: bool,
+    /// Whether it folds back on itself, past a cusp of the envelope.
+    pub folds: bool,
 }
 
 /// A stretch of the motion's parameter, and whether a face moves within its own surface at each
@@ -55,8 +167,22 @@ pub(crate) struct Ctx<'a> {
     pub bounds: Span,
     pub size: f64,
     pub faces: Vec<Face>,
+    pub edges: Vec<Edge>,
+    pub cut0: Cut,
+    pub cut1: Cut,
     pub pool: Vec<Point3>,
     pub pieces: Vec<PieceGeom>,
+    /// Each body vertex's places along its path where a face's grazing curve passes it.
+    pub events: BTreeMap<usize, Vec<(f64, usize)>>,
+    /// The piece of a vertex's path between two of its places.
+    pub paths: BTreeMap<(usize, usize), usize>,
+    pub grazes: Vec<Graze>,
+    pub sides: Vec<Side>,
+}
+
+/// A cut of nothing: the body side of a [`Ctx`] before its ends are cut.
+fn no_cut() -> Cut {
+    Cut { pool: Vec::new(), pieces: Vec::new(), whole: Vec::new(), parts: Vec::new(), edges: BTreeMap::new(), curves: Vec::new() }
 }
 
 impl<'a> Ctx<'a> {
@@ -95,7 +221,23 @@ impl<'a> Ctx<'a> {
                 still,
             });
         }
-        Ok(Ctx { body, motion, span, bounds: whole, size, faces, pool: Vec::new(), pieces: Vec::new() })
+        Ok(Ctx {
+            body,
+            motion,
+            span,
+            bounds: whole,
+            size,
+            faces,
+            edges: Vec::new(),
+            cut0: no_cut(),
+            cut1: no_cut(),
+            pool: Vec::new(),
+            pieces: Vec::new(),
+            events: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            grazes: Vec::new(),
+            sides: Vec::new(),
+        })
     }
 
     /// The pose of the body at `tau`.
@@ -106,6 +248,221 @@ impl<'a> Ctx<'a> {
     /// The velocity of the body's points at `tau` in its own frame.
     pub(crate) fn twist(&self, tau: f64) -> Twist {
         twist_at(self.motion, self.bounds, tau)
+    }
+}
+
+/// The body cut along its grazing curves at the start of `span` (`first`) or its end. A face the
+/// motion keeps in its own surface there grazes, as the motion runs on, where the rate of change
+/// of its velocity lies in it, read by one-sided differences into the span.
+fn end_cut(body: &Brep, motion: &Motion, span: (f64, f64), faces: &[Face], first: bool) -> Result<Cut> {
+    let (tau, dir) = if first { (span.0, 1.0) } else { (span.1, -1.0) };
+    let tw = body_twist(motion, tau);
+    let change = turning(motion, tau, dir * (span.1 - span.0));
+    let plain = move |p: Point3| tw.at(p);
+    let turned = move |p: Point3| change.at(p);
+    let fields: Vec<&dyn Fn(Point3) -> Vec3> = faces
+        .iter()
+        .map(|f| if !f.still && held(body, motion, f.id, tau) { &turned as &dyn Fn(Point3) -> Vec3 } else { &plain as &dyn Fn(Point3) -> Vec3 })
+        .collect();
+    cut::cut_by(body, &fields, None)
+}
+
+impl<'a> Ctx<'a> {
+    /// The context of the sweep over `whole`: the body's faces and edges, and the body cut at the span's start and end,
+    /// its pool and pieces those of both cuts (the end's moved by the pose there).
+    pub(crate) fn new(body: &'a Brep, motion: &'a Motion, whole: Span) -> Result<Ctx<'a>> {
+        let mut ctx = Ctx::of_body(body, motion, whole)?;
+        let span = whole.at;
+        let index: BTreeMap<FaceId, usize> = ctx.faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        let mut sides: BTreeMap<EdgeId, Vec<(CoedgeId, usize)>> = BTreeMap::new();
+        for f in &ctx.faces {
+            let Some(&at) = index.get(&f.id) else { continue };
+            for &lp in &body.face(f.id).loops {
+                for &c in &body.lp(lp).coedges {
+                    sides.entry(body.coedge(c).edge).or_default().push((c, at));
+                }
+            }
+        }
+        for e in body.edge_ids() {
+            let edge = body.edge(e);
+            let Some(curve) = edge.curve.clone() else { continue };
+            ctx.edges.push(Edge {
+                id: e,
+                curve,
+                range: edge.range,
+                v0: edge.start.index(),
+                v1: edge.end.index(),
+                sides: sides.remove(&e).unwrap_or_default(),
+            });
+        }
+        ctx.cut0 = end_cut(body, motion, span, &ctx.faces, true)?;
+        ctx.cut1 = end_cut(body, motion, span, &ctx.faces, false)?;
+        let (pose0, pose1) = (ctx.pose(span.0), ctx.pose(span.1));
+        let n0 = ctx.cut0.pool.len();
+        ctx.pool = ctx.cut0.pool.iter().map(|&p| pose0.point(p)).collect();
+        ctx.pool.extend(ctx.cut1.pool.iter().map(|&p| pose1.point(p)));
+        let mut pieces = Vec::new();
+        for (c, t, shift) in [(&ctx.cut0, &pose0, 0), (&ctx.cut1, &pose1, n0)] {
+            for pg in &c.pieces {
+                pieces.push(PieceGeom {
+                    curve: pg.curve.as_ref().map(|k| Rc::new(k.transformed(t))),
+                    range: pg.range,
+                    v0: pg.v0 + shift,
+                    v1: pg.v1 + shift,
+                    tol: pg.tol,
+                });
+            }
+        }
+        ctx.pieces = pieces;
+        Ok(ctx)
+    }
+
+    /// The outward normal of face `f` where coedge `c` passes at its edge's parameter `t`.
+    pub(crate) fn normal_on(&self, c: CoedgeId, f: usize, t: f64) -> Vec3 {
+        let Some(face) = self.faces.get(f) else { return Vec3::ZERO };
+        let uv = self.body.coedge_uvs(c, &[t]).first().copied().unwrap_or(Vec2::ZERO);
+        face.surface.normal(uv.x, uv.y) * face.out
+    }
+
+    /// A new vertex of the result.
+    pub(crate) fn vertex(&mut self, p: Point3) -> usize {
+        self.pool.push(p);
+        self.pool.len() - 1
+    }
+
+    /// The vertex where the path of body vertex `v` is at `tau`, made once for every face whose
+    /// grazing curve passes `v` there.
+    pub(crate) fn event(&mut self, v: usize, tau: f64) -> usize {
+        let reach = 1e-7 * (self.span.1 - self.span.0); // tol: relative, one place along a path
+        if let Some(&(_, id)) = self.events.get(&v).and_then(|l| l.iter().find(|e| (e.0 - tau).abs() <= reach)) {
+            return id;
+        }
+        let at = self.cut0.pool.get(v).copied().unwrap_or(Point3::ZERO);
+        let p = self.pose(tau).point(at);
+        let id = self.vertex(p);
+        self.events.entry(v).or_default().push((tau, id));
+        id
+    }
+
+    /// The places along body vertex `v`'s path, from the start of the span to its end.
+    pub(crate) fn stops(&self, v: usize) -> Vec<(f64, usize)> {
+        let mut list = vec![(self.span.0, v), (self.span.1, v + self.cut0.pool.len())];
+        list.extend(self.events.get(&v).cloned().unwrap_or_default());
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        list
+    }
+
+    /// The piece of body vertex `v`'s path from `a` to `b`, made once.
+    pub(crate) fn path(&mut self, v: usize, a: (f64, usize), b: (f64, usize)) -> Result<usize> {
+        if let Some(&p) = self.paths.get(&(a.1, b.1)) {
+            return Ok(p);
+        }
+        // Fitted at τ itself, so its parameter is the plane's along the path.
+        let q = self.cut0.pool.get(v).copied().ok_or_else(|| Error::Numerical("a path of a vertex that is not there".into()))?;
+        let pose = |tau: f64| self.pose(tau).point(q);
+        let curve = fit::fit_curve(&pose, (a.0, b.0))?;
+        self.pieces.push(PieceGeom { curve: Some(Rc::new(curve)), range: (a.0, b.0), v0: a.1, v1: b.1, tol: tol::LINEAR });
+        let id = self.pieces.len() - 1;
+        self.paths.insert((a.1, b.1), id);
+        Ok(id)
+    }
+
+    /// The faces the edges and the grazing curves sweep.
+    pub(crate) fn laterals(&mut self, feature: &str) -> Result<()> {
+        edges::grazes(self)?;
+        edges::faces(self, feature)?;
+        faces::faces(self, feature)
+    }
+
+    /// Whether the motion carries any of face `f` outward over the span.
+    pub(crate) fn moves_out(&self, f: usize) -> bool {
+        self.sides.iter().any(|s| s.owner == f)
+            || self.cut0.parts.iter().any(|p| p.face == f && p.front)
+            || self.cut1.parts.iter().any(|p| p.face == f && p.front)
+    }
+
+    /// The swept faces, closed by the body where the span starts less the faces the motion
+    /// carries outward there, and those faces where it ends. With `only`, what that face sweeps
+    /// where the motion carries it outward: its swept faces, closed by the parts of it carried
+    /// outward at the start, turned inside out, and at the end.
+    pub(crate) fn assemble(&self, only: Option<usize>) -> Result<Brep> {
+        let mut out: Vec<OutFace> = self
+            .sides
+            .iter()
+            .filter(|s| match only {
+                None => s.whole,
+                Some(f) => s.owner == f,
+            })
+            .map(|s| s.face.clone())
+            .collect();
+        let n0 = self.cut0.pool.len();
+        let np0 = self.cut0.pieces.len();
+        let curves: Vec<Option<Rc<Curve>>> = self.pieces.iter().map(|p| p.curve.clone()).collect();
+        for (cut, t, start, shift, pshift) in
+            [(&self.cut0, self.pose(self.span.0), true, 0, 0), (&self.cut1, self.pose(self.span.1), false, n0, np0)]
+        {
+            for part in &cut.parts {
+                let keep = match only {
+                    None => part.front != start,
+                    Some(f) => part.face == f && part.front,
+                };
+                if !keep {
+                    continue;
+                }
+                let loops = part
+                    .loops
+                    .iter()
+                    .map(|l| {
+                        l.iter()
+                            .map(|tr| {
+                                let p = tr.piece + pshift;
+                                Trim {
+                                    piece: p,
+                                    curve: curves.get(p).cloned().flatten(),
+                                    pole: t.point(tr.pole),
+                                    v0: tr.v0 + shift,
+                                    v1: tr.v1 + shift,
+                                    ..tr.clone()
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut face = OutFace {
+                    surface: part.surface.transformed(&t),
+                    reversed: part.reversed,
+                    names: part.names.clone(),
+                    loops,
+                    memo: None,
+                    side: None,
+                };
+                if start && only.is_some() {
+                    flip(&mut face);
+                }
+                out.push(face);
+            }
+        }
+        let vtol = vec![tol::LINEAR; self.pool.len()];
+        if only.is_none() {
+            // Where the whole is refused the sweep is built face by face, whatever the refusal lists:
+            // upstream stops at the first issue here (`assemble_or_refuse`, w-h7's), which only
+            // makes the refusal faster.
+            return assemble(out, &self.pool, &vtol, &self.pieces);
+        }
+        assemble(out, &self.pool, &vtol, &self.pieces)
+    }
+}
+
+/// Turns the face inside out: the material moves to the other side (upstream's `OutFace::flip`, which w-h7 is
+/// making public: until then the same on the public fields).
+fn flip(face: &mut OutFace) {
+    face.memo = None;
+    face.reversed = !face.reversed;
+    for l in &mut face.loops {
+        l.reverse();
+        for t in l.iter_mut() {
+            *t = t.reversed();
+        }
     }
 }
 
@@ -332,5 +689,56 @@ mod tests {
             }
         }
         assert!(checked >= 4, "{checked}");
+    }
+
+    /// The whole pipeline (cuts at the ends, edges' and faces' planes, assembly, union) on the one motion whose answer is
+    /// known without it: a unit cube slid 3 along x sweeps the Minkowski sum with the segment, V + |d| * (shadow area) = 1 + 3 = 4.
+    /// A sweep that is refused is a refusal, not a wrong solid: the test accepts a refusal and reports it, but a solid
+    /// must have the volume.
+    #[test]
+    fn a_slid_cube_sweeps_its_minkowski_sum_with_the_slide() {
+        let cube = primitive::block(&Frame::WORLD, Vec3::new(1.0, 1.0, 1.0), "c").unwrap();
+        let motion = Motion::Slide(Vec3::new(3.0, 0.0, 0.0));
+        match sweep(&cube, &motion, "s") {
+            Ok(solid) => {
+                let v = yack_measure::volume(&solid);
+                assert!((v - 4.0).abs() < 1e-9, "volume {v}");
+            }
+            Err(e) => panic!("the non-steady sweep of a slid cube was refused: {e}"),
+        }
+    }
+
+    /// The sweep entry refuses what the body side refuses: a ball turned about a line beside it.
+    #[test]
+    fn the_sweep_refuses_a_ball_that_moves_off_its_surface() {
+        let ball = primitive::sphere(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 0.0)), 1.0, "s").unwrap();
+        let motion = Motion::Turn { origin: Vec3::ZERO, axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
+        assert!(matches!(sweep(&ball, &motion, "s"), Err(Error::Unsupported(_))));
+    }
+
+    /// A `Then` of two slides over one parameter is the slide of their sum, but not a steady motion to the code: the
+    /// cube's swept volume is V + |d| * (area of its shadow square to d) = 1 + (|3| + |2|) = 6 for d = (3, 2, 0)
+    /// (a unit cube's shadow along a unit direction u has area |u.x| + |u.y| + |u.z|).
+    #[test]
+    fn a_then_of_two_slides_sweeps_the_same_as_their_sum() {
+        let cube = primitive::block(&Frame::WORLD, Vec3::new(1.0, 1.0, 1.0), "c").unwrap();
+        let motion = Motion::Then(Box::new(Motion::Slide(Vec3::new(3.0, 0.0, 0.0))), Box::new(Motion::Slide(Vec3::new(0.0, 2.0, 0.0))));
+        let solid = sweep(&cube, &motion, "s").unwrap();
+        let v = yack_measure::volume(&solid);
+        assert!((v - 6.0).abs() < 1e-9, "volume {v}");
+    }
+
+    /// A unit cube (corner at the origin) turned a quarter turn about the z axis through its middle (0.5, 0.5). Its
+    /// square section's farthest points are the corners at radius sqrt(1/2), at 45, 135, 225 and 315 degrees, which a
+    /// quarter turn carries through 90 degrees each: together the whole circle, and the square is star-shaped about its
+    /// middle, so the swept section is the circumscribed disc, area pi/2, and the volume (height 1) is pi/2.
+    #[test]
+    fn a_cube_turned_a_quarter_about_its_middle_sweeps_its_circumscribed_cylinder() {
+        let cube = primitive::block(&Frame::WORLD, Vec3::new(1.0, 1.0, 1.0), "c").unwrap();
+        let motion = Motion::Turn { origin: Vec3::new(0.5, 0.5, 0.0), axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: std::f64::consts::FRAC_PI_2 };
+        let solid = sweep(&cube, &motion, "s").unwrap();
+        let v = yack_measure::volume(&solid);
+        let want = std::f64::consts::FRAC_PI_2;
+        assert!((v - want).abs() < 1e-6, "volume {v}, want {want}");
     }
 }

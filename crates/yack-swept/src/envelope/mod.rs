@@ -16,3 +16,5 @@ pub(crate) mod trim;
 pub(crate) mod orbit;
 pub(crate) mod moving;
 pub(crate) mod cut;
+pub(crate) mod product;
+pub(crate) mod sweep;

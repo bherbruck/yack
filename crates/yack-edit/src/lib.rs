@@ -46,6 +46,7 @@ mod cone_cavity;
 mod enclosed;
 mod offset_in;
 mod grow_turned;
+mod erode_band;
 mod rounded_shell;
 mod special_cavities;
 mod corner_chamfer;
@@ -59,6 +60,7 @@ mod variable_round;
 pub mod glue;
 pub mod replace;
 pub mod coons;
+pub mod guided_loft;
 pub mod requirement;
 
 pub use affine::{Affine, affine};

@@ -407,6 +407,58 @@ mod tests {
     }
 
     #[test]
+    fn a_rod_beside_the_axis_turned_whole_is_an_annular_ring() {
+        // The borer of brep-bench cnc/pocket-with-an-island, simply: a rod r 3, 5 tall, its axis
+        // 6 from z, all the way round z: the annulus 3 ≤ ρ ≤ 9, 5 tall, π(81 − 9)·5 = 360π. Each
+        // rail its two faces (a wall and an annulus) run opposite ways.
+        let frame = Frame::new(Point3::new(6.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let rod = yack_build::primitive::cylinder(&frame, 3.0, 5.0, "rod").unwrap();
+        let pi = std::f64::consts::PI;
+        let whole =
+            Motion::Turn { axis_point: Point3::ZERO, axis: Vec3::Z, from: 0.0, to: 2.0 * pi };
+        near(yack_measure::volume(&swept(&rod, &whole, "f").unwrap()), 360.0 * pi);
+    }
+
+    /// The sweep of the frustum r 1 to 0.5, 1 tall, about (6, 0, 0) along z, half a turn about z
+    /// rising 4 a turn (c = 2/π a radian). Convex, and no point is entered twice (1 tall against a
+    /// pitch of 4; one arc of each circle about z meets it), so it is V + θ·½∮|v·n| dA,
+    /// v = z × p + c z. On the side v·n dA is (6 sin u + c/2) ρ dh du (the slant cancels): ∫ρ dh
+    /// = 3/4 times ∫|6 sin u + c/2| du = 24 cos φ + 2c φ (sin φ = c/12); the ends give c·(π + π/4).
+    fn screwed_frustum() -> (Brep, Motion, f64) {
+        let frame = Frame::new(Point3::new(6.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let frustum = yack_build::primitive::cone(&frame, 1.0, 0.5, 1.0, "f").unwrap();
+        let pi = std::f64::consts::PI;
+        let c = 2.0 / pi;
+        let phi = (c / 12.0).asin();
+        let flux = 0.75 * (24.0 * phi.cos() + 2.0 * c * phi) + 1.25 * pi * c;
+        let screw = Motion::Screw {
+            axis_point: Point3::ZERO,
+            axis: Vec3::Z,
+            from: 0.0,
+            to: pi,
+            rise: Rise::PerTurn(4.0),
+        };
+        (frustum, screw, 1.75 * pi / 3.0 + pi / 2.0 * flux)
+    }
+
+    #[test]
+    #[ignore = "yack-boolean's face split fails on the union (a region's boundary does not close: the G5 class); the stand and the prisms build"]
+    fn a_frustum_beside_the_axis_screwed_half_a_turn() {
+        let (frustum, screw, want) = screwed_frustum();
+        near(yack_measure::volume(&swept(&frustum, &screw, "f").unwrap()), want);
+    }
+
+    #[test]
+    fn a_frustum_beside_the_axis_screwed_answers_right_or_declines() {
+        // As it stands: the closed form, or a decline (never a wrong answer, never InvalidInput).
+        let (frustum, screw, want) = screwed_frustum();
+        match swept(&frustum, &screw, "f") {
+            Ok(s) => near(yack_measure::volume(&s), want),
+            Err(e) => assert!(matches!(e, Error::Unsupported(_)), "{e:?}"),
+        }
+    }
+
+    #[test]
     fn moved_faces_keep_their_names_and_swept_sides_are_new() {
         // The public contract (crates/yack/tests/held.rs): a 4 mm box slid by (3, 2, 0) keeps
         // its face names on its moved faces (the far x = 7 wall is its x_max); the sides its
