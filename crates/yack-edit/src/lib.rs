@@ -48,6 +48,8 @@ mod offset_in;
 mod grow_turned;
 mod erode_band;
 mod holes;
+mod prism_erode;
+mod rim_prism;
 mod rounded_shell;
 mod special_cavities;
 mod corner_chamfer;
@@ -556,6 +558,9 @@ fn gap_fill(s: &Brep, faces: &[FaceId]) -> Result<Gap> {
             }
         }
     }
+    if let Some(block) = rim_prism::fill(s, faces, &near)? {
+        return Ok(Gap::Fill(block));
+    }
     let axes: Vec<Vec3> = near
         .iter()
         .chain(faces)
@@ -623,6 +628,12 @@ fn gap_fill(s: &Brep, faces: &[FaceId]) -> Result<Gap> {
     let front: Vec<FaceId> = near.iter().enumerate().filter(|&(k, _)| in_front(k)).map(|(_, &g)| g).collect();
     let bump = samples.len() == faces.len() && samples.iter().all(|row| row.contains(&Some(false)));
     if known && bump && !front.is_empty() {
+        // A neighbour that touches a deleted face tangentially reads as "in front" of a point a hair off that face whichever
+        // side the gap lies (a round beside undeleted rounds: one corner torus of a rimmed box read as a bump to cut back and
+        // lost 3.2 of volume). A bump made only of such neighbours is no evidence: refused, not guessed.
+        if front.iter().all(|&g| tangent_to_deleted(s, faces, g)) {
+            return Err(Error::Unsupported("a gap whose only neighbours in front are tangent to the deleted faces".into()));
+        }
         let mut cut = fill;
         for f in front {
             let outside = match &s.face(f).surface {
@@ -654,6 +665,26 @@ fn gap_fill(s: &Brep, faces: &[FaceId]) -> Result<Gap> {
         fill = boolean::intersection(&fill, &inside)?;
     }
     Ok(Gap::Fill(fill))
+}
+
+/// Whether face `g` meets any of the deleted `faces` along an edge with one normal (tangent), at the edge's middle.
+fn tangent_to_deleted(s: &Brep, faces: &[FaceId], g: FaceId) -> bool {
+    s.face(g).loops.iter().any(|&lp| {
+        s.lp(lp).coedges.iter().any(|&c| {
+            let e = s.coedge(c).edge;
+            let edge = s.edge(e);
+            let Some(curve) = &edge.curve else { return false };
+            let p = curve.eval(0.5 * (edge.range.0 + edge.range.1));
+            s.edge_uses(e).iter().any(|&u| {
+                let f = s.coedge_face(u);
+                faces.contains(&f)
+                    && matches!(
+                        (topo::local::face_normal_at(s, f, p), topo::local::face_normal_at(s, g, p)),
+                        (Some(a), Some(b)) if a.dot(b) >= 1.0 - 1e-6 // tol: a cosine, one normal
+                    )
+            })
+        })
+    })
 }
 
 /// The block round a gap that is turned about an axis: the rims all circles about one line (and

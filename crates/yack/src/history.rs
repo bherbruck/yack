@@ -31,6 +31,15 @@ pub enum CapEnd {
 
 /// What a face of an operation's result came from. `operand` counts the operation's solids in
 /// the order it takes them (`self` first).
+///
+/// An origin is lineage, not position: it says the face descends from that operand face. For an
+/// operand the operation moves (the tool of [`Solid::cut_swept`], the body of [`Solid::swept`]),
+/// a face keeps its operand face's identity where the motion leaves it, so `Kept` or `Split` from
+/// a moved operand's face means the same surface carried by the motion, not the face as given.
+/// For example, a plate drilled by `cut_swept` with a pointed drill pushed down into four holes
+/// has four cone faces at the holes' bottoms, each `Split` from the drill's one tip face
+/// (operand 1), though the drill was given above the plate. A face of an operand that stays in
+/// place (`self` of `cut_swept`, either side of a boolean) lies on the operand face it names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FaceOrigin {
     /// A face of an operand.

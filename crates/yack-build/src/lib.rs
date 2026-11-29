@@ -29,4 +29,5 @@ pub mod drafted;
 pub mod mitered;
 pub mod helix_fit;
 pub mod scaled;
+pub mod extrude_nurbs;
 pub mod sweep;

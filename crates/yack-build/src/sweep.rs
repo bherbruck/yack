@@ -12,7 +12,7 @@ mod curve;
 mod helix;
 
 pub use curve::along_curve;
-pub use helix::{Helix, helix, helix_rail, screwed_side};
+pub use helix::{Helix, helix, helix_rail, screwed_side, turned_side};
 
 use std::f64::consts::TAU;
 

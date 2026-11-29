@@ -28,7 +28,7 @@ pub(crate) fn erode(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     if d.is_nan() || d <= tol::LINEAR {
         return Err(Error::InvalidInput("a shrink must be positive".into()));
     }
-    let band = band(s, &[], d, feature, Naming::Source).ok_or_else(|| Error::Unsupported("a shrink by the band of a solid neither planar nor turned".into()))??;
+    let band = band(s, &[], d, feature, Naming::Inner).ok_or_else(|| Error::Unsupported("a shrink by the band of a solid neither planar nor turned".into()))??;
     boolean::difference(s, &band)
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn grow(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     if d.is_nan() || d <= tol::LINEAR {
         return Err(Error::InvalidInput("a growth must be positive".into()));
     }
-    let band = planar_band(s, &[], d, feature, Naming::Source).ok_or_else(|| Error::Unsupported("a growth by the band of a solid that is not planar".into()))??;
+    let band = planar_band(s, &[], d, feature, Naming::Inner).ok_or_else(|| Error::Unsupported("a growth by the band of a solid that is not planar".into()))??;
     boolean::union(s, &band)
 }
 

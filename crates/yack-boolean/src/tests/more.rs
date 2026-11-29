@@ -94,3 +94,105 @@ fn a_wedge_a_millionth_steep_is_split_off_whole() {
     assert!((vb - (1000.0 - wedge)).abs() < 1e-9, "back {vb} against {}", 1000.0 - wedge);
     assert!(crate::check::check(&front).is_empty() && crate::check::check(&back).is_empty());
 }
+
+// Two rods of one radius whose axes cross exactly at both rods' end discs, as the tubes round a concave
+// corner are: along x from 0 and along y from 0. Closed forms with r the radius and lengths L: the
+// rods overlap in a quarter of a Steinmetz solid, 4/3 r³; the union loses, from each rod's surface, the
+// part inside the other: the lateral 2 r² and the half of the end disc inside, π r² / 2.
+#[test]
+fn rods_of_one_radius_crossing_at_their_ends_unite_to_the_closed_form() {
+    let (r, lx, ly) = (1.9085504644368492, 5.570341544402837, 5.221303402488591);
+    let a = rod([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], r, lx);
+    let b = rod([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, ly);
+    let u = union(&a, &b).unwrap();
+    let want_v = PI * r * r * (lx + ly) - 4.0 / 3.0 * r * r * r;
+    let want_a = 2.0 * PI * r * (lx + ly) + 4.0 * PI * r * r - 4.0 * r * r - PI * r * r;
+    let (v, s) = (measure::volume(&u), measure::area(&u));
+    assert!(crate::check::check(&u).is_empty(), "invalid: {:?}", crate::check::check(&u));
+    assert!(
+        (v - want_v).abs() <= 1e-9 * want_v && (s - want_a).abs() <= 1e-9 * want_a,
+        "V {v} against {want_v} (off {:e}); A {s} against {want_a} (off {:e})",
+        v - want_v,
+        s - want_a
+    );
+}
+// A rod and a ball of its radius centred on the rod's end disc, which touch along the rod's end circle.
+// Closed forms: the ball's far half is covered by the rod, its near half adds 2/3 π r³ and a hemisphere
+// 2 π r²; the end disc, inside, goes. So V = π r² L + 2/3 π r³ and A = 2 π r L + π r² (far disc) + 2 π r².
+#[test]
+fn a_ball_of_the_rods_radius_at_its_end_unites_to_the_closed_form() {
+    let (r, l) = (1.9085504644368492, 5.570341544402837);
+    let a = rod([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], r, l);
+    let ball = crate::primitive::sphere(&Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap(), r, "s").unwrap();
+    let u = union(&a, &ball).unwrap();
+    let want_v = PI * r * r * l + 2.0 / 3.0 * PI * r * r * r;
+    let want_a = 2.0 * PI * r * l + PI * r * r + 2.0 * PI * r * r;
+    let (v, s) = (measure::volume(&u), measure::area(&u));
+    assert!(
+        crate::check::check(&u).is_empty() && (v - want_v).abs() <= 1e-9 * want_v && (s - want_a).abs() <= 1e-9 * want_a,
+        "rod+ball: V {v} against {want_v} (off {:e}); A {s} against {want_a} (off {:e}); issues {}",
+        v - want_v,
+        s - want_a,
+        crate::check::check(&u).len()
+    );
+}
+
+// The two crossing rods and a ball of their radius at the crossing, which touches each along an end circle.
+// The ball adds the quarter of it outside both rods (x < 0 and y < 0): π r³ / 3; the surface is unchanged
+// (the quarter's sphere replaces two half end discs, π r² / 2 each, with π r²).
+#[test]
+fn a_ball_at_the_crossing_of_two_rods_adds_a_quarter_ball_and_no_area() {
+    let (r, lx, ly) = (1.9085504644368492, 5.570341544402837, 5.221303402488591);
+    let a = rod([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], r, lx);
+    let b = rod([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, ly);
+    let ball = crate::primitive::sphere(&Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap(), r, "s").unwrap();
+    let u = union_all(&[&a, &b, &ball]).unwrap();
+    let want_v = PI * r * r * (lx + ly) - 4.0 / 3.0 * r * r * r + PI * r * r * r / 3.0;
+    let want_a = 2.0 * PI * r * (lx + ly) + 4.0 * PI * r * r - 4.0 * r * r - PI * r * r;
+    let (v, s) = (measure::volume(&u), measure::area(&u));
+    assert!(
+        crate::check::check(&u).is_empty() && (v - want_v).abs() <= 1e-9 * want_v && (s - want_a).abs() <= 1e-9 * want_a,
+        "two rods+ball: V {v} against {want_v} (off {:e}); A {s} against {want_a} (off {:e}); issues {}",
+        v - want_v,
+        s - want_a,
+        crate::check::check(&u).len()
+    );
+}
+
+// Three rods of one radius along +x, +y and -z from one point, and a ball of their radius there: by
+// inclusion and exclusion, V = π r² (L1 + L2 + L3) - 3 · 4/3 r³ + (2 - √2) r³ + π r³ / 6, the last the
+// eighth of the ball outside all three rods (x < 0, y < 0, z > 0), the (2 - √2) r³ the eighth of the Steinmetz tricylinder.
+#[test]
+fn three_rods_and_a_ball_at_a_corner_unite_to_the_closed_form_volume() {
+    let (r, lx, ly, lz) = (1.9085504644368492, 5.570341544402837, 5.221303402488591, 5.127732727355324);
+    let a = rod([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], r, lx);
+    let b = rod([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, ly);
+    let c = rod([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], r, lz);
+    let ball = crate::primitive::sphere(&Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap(), r, "s").unwrap();
+    let u = union_all(&[&a, &b, &c, &ball]).unwrap();
+    let want = PI * r * r * (lx + ly + lz) - 4.0 * r * r * r + (2.0 - 2f64.sqrt()) * r * r * r + PI * r * r * r / 6.0;
+    let v = measure::volume(&u);
+    assert!(
+        crate::check::check(&u).is_empty() && (v - want).abs() <= 1e-9 * want,
+        "three rods+ball: V {v} against {want} (off {:e}); issues {}",
+        v - want,
+        crate::check::check(&u).len()
+    );
+}
+
+// Two solid tori of one minor radius and parallel axes whose centre circles touch (axes 12 apart, majors 2.5
+// and 14.5, minor 1.5): the tube of one is tangent to the tube of the other along one meridian circle, and
+// the solids otherwise cross. The union must be valid and hold at least the larger torus and at most the sum
+// of the two (V = 2 π² R r²: 2.5 -> 2 π² · 2.5 · 2.25; 14.5 -> 2 π² · 14.5 · 2.25).
+#[test]
+fn tori_tangent_along_a_meridian_unite_to_a_valid_solid_between_the_bounds() {
+    let (r, small, large) = (1.5, 2.5, 14.5);
+    let a = crate::primitive::torus(&Frame::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(), small, r, "a").unwrap();
+    let b = crate::primitive::torus(&Frame::new(Vec3::new(large - small, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(), large, r, "b").unwrap();
+    let u = union(&a, &b);
+    let v = u.as_ref().map_or(f64::NAN, measure::volume);
+    let (va, vb) = (2.0 * PI * PI * small * r * r, 2.0 * PI * PI * large * r * r);
+    assert!(u.is_ok(), "union refused: {:?}", u.as_ref().err());
+    let issues = u.as_ref().map_or(0, |u| crate::check::check(u).len());
+    assert!(issues == 0 && v >= vb - 1e-6 && v <= va + vb + 1e-6, "valid {issues} issues; V {v} against between {vb} and {}", va + vb);
+}

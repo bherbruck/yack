@@ -289,6 +289,35 @@ fn local_basis(degree: usize, knots: &[f64], t: f64) -> (usize, Vec<f64>) {
     (span - degree, b)
 }
 
+/// `c` with its second and last-but-one control points set so that its end tangents are the map's own: the not-a-knot ends of an
+/// interpolating spline leave them a few millionths of a radian off, enough for a curve that ends tangent to a surface to dip a
+/// hair past it and report its contact a hair from where it truly is. The map's end derivatives are read by five-point one-sided
+/// differences a two-hundredth of the range apart. `c` itself where it has too few control points.
+fn true_ends(c: BSpline, point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> BSpline {
+    let (p, knots, ctrl) = (c.degree(), c.knots().to_vec(), c.control_points().to_vec());
+    let m = ctrl.len().saturating_sub(1);
+    if p < 2 || m < p + 1 {
+        return c;
+    }
+    let h = (range.1 - range.0) / 200.0;
+    let end = |sign: f64, x: f64| {
+        let f = |k: f64| point(x + sign * k * h);
+        let d = f(0.0) * -25.0 + f(1.0) * 48.0 - f(2.0) * 36.0 + f(3.0) * 16.0 - f(4.0) * 3.0;
+        d * (sign / (12.0 * h))
+    };
+    let (d0, d1) = (end(1.0, range.0), end(-1.0, range.1));
+    let (Some(&k1), Some(&kp1), Some(&km), Some(&kmp)) = (knots.get(1), knots.get(p + 1), knots.get(m), knots.get(m + p)) else { return c };
+    let mut out = ctrl.clone();
+    let scale = p as f64;
+    if let (Some(&p0), Some(slot)) = (ctrl.first(), out.get_mut(1)) {
+        *slot = p0 + d0 * ((kp1 - k1) / scale);
+    }
+    if let (Some(&pm), Some(slot)) = (ctrl.get(m), out.get_mut(m - 1)) {
+        *slot = pm - d1 * ((kmp - km) / scale);
+    }
+    BSpline::new(p, knots, out).unwrap_or(c)
+}
+
 /// The cubic B-spline through `at` over `range` at its own parameter, its points refined until it
 /// lies within [`FIT`] of `at` halfway between them. A cubic, as the points nearest a cubic's
 /// extrusion are found along it directly.
@@ -298,6 +327,7 @@ pub(crate) fn fit_curve(point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> Res
         let xs: Vec<f64> = (0..=n).map(|i| range.0 + (range.1 - range.0) * i as f64 / n as f64).collect();
         let pts: Vec<Point3> = xs.iter().map(|&x| point(x)).collect();
         let c = BSpline::interpolate_at(&pts, &xs)?;
+        let c = true_ends(c, point, range);
         let worst = xs
             .windows(2)
             .map(|w| {
@@ -372,5 +402,18 @@ mod tests {
         for (u, v) in [(0.3, 0.2), (1.7, 2.9), (2.0, 0.0)] {
             assert!(s.eval(u, v).dist(ruled(Vec2::new(u, v))) < 1e-7, "({u}, {v})");
         }
+    }
+
+    // A quarter circle of radius ½ about the origin, fitted: its end tangents are the circle's, to a billionth, not the
+    // few millionths a not-a-knot interpolation leaves.
+    #[test]
+    fn a_fitted_arc_ends_on_the_maps_own_tangents() {
+        let r = 0.5;
+        let arc = |t: f64| Point3::new(r * t.cos(), r * t.sin(), 0.0);
+        let c = fit_curve(&arc, (0.0, std::f64::consts::FRAC_PI_2)).unwrap();
+        let (_, a, _) = c.d2(0.0);
+        let (_, b, _) = c.d2(std::f64::consts::FRAC_PI_2);
+        assert!((a - Vec3::new(0.0, r, 0.0)).norm() < 1e-8, "{a:?}");
+        assert!((b - Vec3::new(-r, 0.0, 0.0)).norm() < 1e-8, "{b:?}");
     }
 }

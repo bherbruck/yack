@@ -397,7 +397,22 @@ impl Surface {
             Surface::Torus(torus) => {
                 let local = torus.frame.to_local(p);
                 let rho = local.x.hypot(local.y);
-                Vec2::new(angle_of(local), local.z.atan2(rho - torus.major).rem_euclid(TAU))
+                let (u, v) = (angle_of(local), local.z.atan2(rho - torus.major).rem_euclid(TAU));
+                // A spindle torus (a positive major under the minor: its tube crossing the axis)
+                // also passes through the meridian half-plane opposite p's: the tube circle about
+                // −major there, the lemon. Its nearest point at angle θ about that centre is the
+                // torus's at (u + π, π − θ). Only a point clearly nearer that circle takes it:
+                // every other torus (a negative major among them, whose points all lie on that
+                // circle) is projected as it always was, to keep its faces' parameters.
+                if torus.major > 0.0 && torus.major < torus.minor {
+                    let near = ((rho - torus.major).hypot(local.z) - torus.minor).abs();
+                    let far = ((rho + torus.major).hypot(local.z) - torus.minor).abs();
+                    if far + tol::LINEAR < near {
+                        let theta = local.z.atan2(rho + torus.major);
+                        return Vec2::new((u + std::f64::consts::PI).rem_euclid(TAU), (std::f64::consts::PI - theta).rem_euclid(TAU));
+                    }
+                }
+                Vec2::new(u, v)
             }
             Surface::Extrusion(extrusion) => {
                 let curve = &extrusion.curve;
@@ -691,6 +706,37 @@ mod tests {
                 b_range: (0.0, TAU),
             })),
         ]
+    }
+
+    #[test]
+    fn a_spindle_torus_projects_points_on_both_branches_back_to_themselves() {
+        // Major 3, minor 5 about an oblique frame: points of the apple (major + minor·cos v > 0)
+        // and of the lemon (< 0) both come back to themselves through project and eval; a ring
+        // and a horn torus are projected as before (their v from the near tube circle).
+        let f = frame();
+        let spindle = Surface::Torus(Torus { frame: f, major: 3.0, minor: 5.0 });
+        for u in [0.3, 1.9, 4.4] {
+            for v in [0.2, 1.4, 2.5, 3.0, 3.6, 5.1] {
+                let q = spindle.eval(u, v);
+                let uv = spindle.project(q);
+                let back = spindle.eval(uv.x, uv.y);
+                assert!(back.dist(q) <= 1e-12, "({u}, {v}) back {}", back.dist(q));
+            }
+        }
+        // a negative major (a fillet's torus from the bridge), whose points all lie on the far
+        // circle, keeps the old projection exactly, as do the ring and the horn
+        for (major, minor) in [(6.0, 2.0), (4.0, 4.0), (-6.0, 2.0), (-1.0, 2.0)] {
+            let s = Surface::Torus(Torus { frame: f, major, minor });
+            for (u, v) in [(0.3, 0.2), (1.9, 2.5), (4.4, 5.1)] {
+                let q = s.eval(u, v);
+                let local = f.to_local(q);
+                let rho = local.x.hypot(local.y);
+                let want = local.z.atan2(rho - major).rem_euclid(TAU);
+                let uv = s.project(q);
+                assert!((uv.y - want).abs() <= 1e-12, "{major} {minor} ({u}, {v}): v {} against {want}", uv.y);
+                assert!((uv.x - angle_of(local)).abs() <= 1e-12, "{major} {minor} ({u}, {v}): u {} against {}", uv.x, angle_of(local));
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,9 @@
 // springrep's spline code indexes by position; the M3 hardening pass (D26) moves each module onto
 // checked access and drops its allow here.
 mod basis;
+mod bernstein;
 mod bezier;
+mod certain;
 mod curve;
 mod iso;
 mod project;

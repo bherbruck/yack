@@ -8,6 +8,7 @@
 //! finds any issue in is a decline, never an answer (rule 8). A strategy declines wherever it is
 //! unsure.
 
+mod along;
 mod by_faces;
 mod envelope;
 pub mod legs;
@@ -37,6 +38,18 @@ pub enum Motion {
     Turn { axis_point: Point3, axis: Vec3, from: f64, to: f64 },
     /// A turn as [`Motion::Turn`] that rises along the axis by `rise` as it turns.
     Screw { axis_point: Point3, axis: Vec3, from: f64, to: f64, rise: Rise },
+    /// Carried along `path` over its parameters `range`, the solid given where it is at
+    /// `range.0`, its frame following `law`.
+    Along { path: yack_geom::Curve, range: (f64, f64), law: Law },
+}
+
+/// How a solid's frame turns as it is carried along a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Law {
+    /// No twist about the tangent.
+    RotationMinimising,
+    /// The frame keeps its orientation: the solid only translates.
+    Fixed,
 }
 
 /// A way of building the swept solid: its name, and its run, which answers or declines.
@@ -58,6 +71,7 @@ fn envelope_slides(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> 
         Motion::Slide { by } => {
             envelope::sweep::solid(body, &envelope::motion::Motion::Slide(*by), feature)
         }
+        Motion::Along { path, range, law } => along::swept(body, path, *range, *law, feature),
         _ => Err(Error::Unsupported("the envelope strategy answers slides only so far".into())),
     }
 }

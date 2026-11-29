@@ -177,3 +177,26 @@ fn two_faces_refused_two_ways_refuse_by_the_lower_face_id_every_run() {
         }
     }
 }
+
+#[test]
+fn a_nurbs_ball_patch_offsets_onto_the_bigger_ball_exactly() {
+    // The rational octant of the ball of radius 5 offset by 2 is the octant of the ball of radius
+    // 7 (or 3 inward), point for point; a patch off any ball has no such offset.
+    let patch = octant(5.0);
+    let crate::geom::Surface::Nurbs(n) = &patch else { panic!("the octant is a NURBS patch") };
+    let ((u0, u1), (v0, v1)) = n.domain();
+    for (d, want) in [(2.0, 7.0), (-2.0, 3.0)] {
+        let moved = offset_surface(&patch, d).unwrap();
+        for i in 0..=6 {
+            for j in 0..=6 {
+                let (u, v) = (u0 + (u1 - u0) * f64::from(i) / 6.0, v0 + (v1 - v0) * f64::from(j) / 6.0);
+                let p = moved.eval(u, v);
+                assert!((p.norm() - want).abs() < 1e-12, "{} against {want}", p.norm());
+            }
+        }
+    }
+    // Squashed off the ball: no exact offset of this kind (it falls to the fitted one).
+    let squashed = crate::geom::Surface::Nurbs(Box::new(n.with_control_points(n.control_points().iter().map(|q| crate::math::Vec3::new(q.x, q.y, 0.5 * q.z)).collect()).unwrap()));
+    let crate::geom::Surface::Nurbs(s) = &squashed else { panic!() };
+    assert!(crate::offset::on_a_ball(s).is_none());
+}

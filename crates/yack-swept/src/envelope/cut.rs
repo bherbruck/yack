@@ -702,6 +702,7 @@ fn nearest_edge(b: &Brep, f: FaceId, p: Point3) -> Result<(EdgeId, f64)> {
 mod tests {
     use super::*;
     use std::f64::consts::FRAC_PI_2;
+    use crate::envelope::motion::Motion;
     use yack_math::kernel::Frame;
 
     #[test]
@@ -744,5 +745,20 @@ mod tests {
             })
         });
         assert_eq!(on_generators.count(), 2);
+    }
+
+    /// The unit cube turned a quarter about its middle sweeps its circumscribed cylinder (area π/2, height
+    /// 1): as one turn, or as two eighth-turns over one parameter (`Then`), which is the same motion with
+    /// poses that differ in the last bits. The second used to be refused: the cut along the tangent
+    /// contact of the end face and the inner sheet fell 1.3e-6 mm beside the sheet's own edge, two
+    /// pieces for one contact, and three faces round the edge did not pair off.
+    #[test]
+    fn a_then_of_two_eighth_turns_sweeps_what_the_quarter_turn_does() {
+        let cube = yack_build::primitive::block(&Frame::WORLD, Vec3::new(1.0, 1.0, 1.0), "c").unwrap();
+        let eighth = || Motion::Turn { origin: Vec3::new(0.5, 0.5, 0.0), axis: Vec3::Z, from: 0.0, to: std::f64::consts::FRAC_PI_4 };
+        let motion = Motion::Then(Box::new(eighth()), Box::new(eighth()));
+        let solid = super::super::moving::sweep(&cube, &motion, "s");
+        let v = solid.as_ref().map_or(f64::NAN, yack_measure::volume);
+        assert!(solid.is_ok() && (v - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "volume {v} against pi/2; {:?}", solid.as_ref().err());
     }
 }

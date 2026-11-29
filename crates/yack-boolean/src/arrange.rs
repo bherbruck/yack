@@ -416,7 +416,24 @@ pub(crate) fn split(
                 if h == h0 {
                     break;
                 }
-                return Err(broken("a region's boundary does not close"));
+                // Say where the walk came back to: the node it entered a second time, and how many
+                // trims leave and arrive there (a node where the walk can enter by two ways has
+                // an arrival a turn cannot tell from another's).
+                let node = halves.get(h).map_or(usize::MAX, |x| x.start);
+                let (vertex, uv) = nodes.get(node).copied().unwrap_or((usize::MAX, Vec2::ZERO));
+                let (leaving, arriving) = (
+                    out_of.get(node).map_or(0, Vec::len),
+                    halves.iter().filter(|x| x.alive && x.end == node).count(),
+                );
+                let piece = halves.get(h).map_or(usize::MAX, |x| x.trim.piece);
+                return Err(broken(&format!(
+                    "a region's boundary does not close: after {} trims it enters trim {h} (piece {piece}) again, not its start {h0}; node {node} (vertex {vertex}) at uv ({:.6}, {:.6}) has {leaving} trims leaving and {arriving} arriving; {} trims live of {}",
+                    cyc.len(),
+                    uv.x,
+                    uv.y,
+                    halves.iter().filter(|x| x.alive).count(),
+                    halves.len()
+                )));
             }
             *seen_h = true;
             cyc.push(h);
@@ -491,7 +508,17 @@ pub(crate) fn split(
             .map(|(k, _)| k);
         match host.and_then(|k| pieces.get_mut(k)) {
             Some(piece) => piece.push(loop_of(cyc)?),
-            None => return Err(broken("a hole lies in no region")),
+            None => {
+                let sharing = outers.iter().filter(|(c, _)| pieces_of(c).iter().any(|p| mine.contains(p))).count();
+                return Err(broken(&format!(
+                    "a hole lies in no region: its probe at uv ({:.6}, {:.6}), a hole of {} trims with area {area:e}; {} outer regions, {sharing} sharing a piece with it, {} cycles in all",
+                    probe.x,
+                    probe.y,
+                    cyc.len(),
+                    outers.len(),
+                    cycles.len()
+                )));
+            }
         }
     }
     Ok(pieces)

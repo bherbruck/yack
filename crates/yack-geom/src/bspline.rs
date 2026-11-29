@@ -684,6 +684,27 @@ impl BSpline {
         }
         BSpline::from_parts(3, knots, ctrl, true)
     }
+
+    /// The closed B-spline of `degree` (1 to 3) over `n` control points, its knots `n + 2·degree + 1`
+    /// (`u_{i+n} = u_i + period`) and its control points the `n` with the first `degree` repeated
+    /// after them, so that it closes with every derivative up to `degree − 1` continuous across
+    /// its period. A cubic is [`BSpline::periodic_cubic`].
+    pub fn periodic(degree: usize, knots: Vec<f64>, ctrl: Vec<Vec3>) -> Result<BSpline> {
+        if degree == 3 {
+            return BSpline::periodic_cubic(knots, ctrl);
+        }
+        if degree == 0 || degree > MAX_DEGREE {
+            return invalid("B-spline degree must be 1 to 3");
+        }
+        let n = ctrl.len().saturating_sub(degree);
+        if n < 3 || knots.len() != n + 2 * degree + 1 || ctrl.get(n..) != ctrl.get(..degree) {
+            return invalid("a periodic spline needs n + 2·degree + 1 knots and its first `degree` points again");
+        }
+        if knots.windows(2).any(|w| matches!(w, [x, y] if y < x)) {
+            return invalid("B-spline knots must not decrease");
+        }
+        BSpline::from_parts(degree, knots, ctrl, true)
+    }
 }
 
 /// The derivative at node `at` of the polynomial through the `(parameter, point)` `nodes`, in
@@ -777,6 +798,46 @@ pub fn periodic_through(points: &[[f64; 2]]) -> Result<(Vec<f64>, Vec<[f64; 2]>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_periodic_quadratic_is_the_uniform_one_and_closes_smoothly() {
+        // On the square of half-side 4, knots 0..8: at a knot the uniform quadratic is the middle of
+        // its two control points, and halfway through a span it weighs them 1/8, 6/8, 1/8.
+        let sq = [Vec3::new(4.0, 4.0, 0.0), Vec3::new(-4.0, 4.0, 0.0), Vec3::new(-4.0, -4.0, 0.0), Vec3::new(4.0, -4.0, 0.0)];
+        let ctrl: Vec<Vec3> = sq.iter().chain(sq.iter().take(2)).copied().collect();
+        let c = BSpline::periodic(2, (0..9).map(f64::from).collect(), ctrl).unwrap();
+        assert!(c.is_periodic() && c.period() == Some(4.0), "period {:?}", c.period());
+        let at2 = c.eval(2.0);
+        assert!(at2.dist(Vec3::new(0.0, 4.0, 0.0)) <= 1e-12, "C(2) = {at2:?}");
+        let mid = c.eval(2.5);
+        assert!(mid.dist(Vec3::new(-3.0, 3.0, 0.0)) <= 1e-12, "C(2.5) = {mid:?}");
+        // across the period: the same point and first derivative at its two ends
+        let ([p0, d0, _], [p1, d1, _]) = (c.eval_ders(2.0, 1), c.eval_ders(6.0 - 1e-15, 1));
+        assert!(p0.dist(p1) <= 1e-12 && d0.dist(d1) <= 1e-9, "ends {p0:?} {p1:?}, slopes {d0:?} {d1:?}");
+        // a parameter a period on is the same point
+        assert!(c.eval(2.7).dist(c.eval(6.7)) <= 1e-12);
+    }
+
+    #[test]
+    fn a_periodic_cubic_through_periodic_is_periodic_cubic() {
+        // degree 3 delegates: the same spline either way, and closed with two continuous derivatives
+        let pts = [Vec3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 3.0, 0.0), Vec3::new(-5.0, 0.0, 0.0), Vec3::new(0.0, -3.0, 0.0)];
+        let ctrl: Vec<Vec3> = pts.iter().chain(pts.iter().take(3)).copied().collect();
+        let knots: Vec<f64> = (0..11).map(f64::from).collect();
+        let a = BSpline::periodic(3, knots.clone(), ctrl.clone()).unwrap();
+        let b = BSpline::periodic_cubic(knots, ctrl).unwrap();
+        for t in [3.0, 3.4, 5.9, 6.6] {
+            assert!(a.eval(t).dist(b.eval(t)) <= 0.0, "{t}");
+        }
+        // the uniform cubic at knot u_4: N_1, N_2, N_3 weigh 1/6, 4/6, 1/6
+        let want = (pts[1] + pts[2] * 4.0 + pts[3]) * (1.0 / 6.0);
+        assert!(a.eval(4.0).dist(want) <= 1e-12, "C(4) = {:?} against {want:?}", a.eval(4.0));
+        let ([p0, d0, s0], [p1, d1, s1]) = (a.eval_ders(3.0, 2), a.eval_ders(7.0 - 1e-15, 2));
+        assert!(p0.dist(p1) <= 1e-12 && d0.dist(d1) <= 1e-9 && s0.dist(s1) <= 1e-6, "{p0:?} {p1:?} {d0:?} {d1:?} {s0:?} {s1:?}");
+        // refusals
+        assert!(BSpline::periodic(2, (0..8).map(f64::from).collect(), pts.iter().chain(pts.iter().take(2)).copied().collect()).is_err());
+        assert!(BSpline::periodic(4, (0..9).map(f64::from).collect(), pts.to_vec()).is_err());
+    }
 
     fn ellipse_points(n: usize) -> Vec<Vec3> {
         (0..n)

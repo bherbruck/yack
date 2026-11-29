@@ -837,7 +837,23 @@ pub fn sweep_scaled(frame: &Frame, profile: &Profile, path: &[PathPiece], twist:
         return Err(Error::invalid(op, "end_scale", format!("scale {end_scale} is not positive")));
     }
     let t = twist.radians();
-    cadrs_only(op, &|| engine_cadrs::sweep_scaled(op, frame, profile, path, t, end_scale))
+    let cadrs = || engine_cadrs::sweep_scaled(op, frame, profile, path, t, end_scale);
+    // yack-build's scaled sweep of one leg first (bake-off doc/donors.md: sweep/narrowing-bend, native
+    // closer to exact than cadrs), cadrs for what it declines (a path of more than one piece); its
+    // sides are `seg:side` (beside their segments' own names), its ends `start` and `end`
+    let native = || {
+        let [piece] = path else {
+            return Err(Error::new(crate::ErrorKind::Unsupported, op, "a scaled sweep of more than one piece is cadrs's"));
+        };
+        let leg = match *piece {
+            PathPiece::Line { length } => sweep::Leg::Line { length },
+            PathPiece::Arc { radius, angle } => sweep::Leg::Arc { radius, angle: angle.radians(), axis: engine::v3(frame.y().vec()) },
+        };
+        let feature = engine::feature();
+        let made = yack_build::scaled::sweep_scaled(&engine::frame(frame), &engine::profile(op, profile, None)?, &leg, t, end_scale, &feature).map(|(b, _fit)| b);
+        engine::invalid_declines(op, engine::made_as(&feature, op, &[("side", "seg:side")], made))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &cadrs }]))
 }
 
 /// `profile` (in the frame's xy plane) lofted to the point `apex`, its sides following

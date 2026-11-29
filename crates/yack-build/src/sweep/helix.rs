@@ -14,7 +14,7 @@
 //! `SCREW_FIT` of the helix, and a rational surface is a convex mix of its columns, so the surface
 //! stays as close to the exact screw surface.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::{
     Error, Result, check,
@@ -359,6 +359,59 @@ pub fn screwed_side(
         (nu, pts.len()),
         net,
         weights,
+    )?)))
+}
+
+/// The surface `curve` from its parameter `range.0` to `range.1` sweeps turning right-handed
+/// through `angle` (at most a whole turn) about the axis through `origin` along `axis`: exactly,
+/// as a turn has a rational form (a screw has none, so [`screwed_side`] fits). It is the rational
+/// surface whose `v` (0 to 1) is the piece's own rational parameter from `range.0`, and whose `u`
+/// runs round each control point's circle in rational quadratic arcs of at most a quarter turn,
+/// equal to the turn at each arc's ends (0 to `angle`): its `u = 0` line is the piece and its
+/// `u = angle` line the piece turned.
+pub fn turned_side(
+    origin: Point3,
+    axis: Vec3,
+    curve: &Curve,
+    range: (f64, f64),
+    angle: f64,
+) -> Result<Surface> {
+    if !(angle.is_finite() && angle > tol::ANGULAR && angle <= TAU + tol::ANGULAR) {
+        return invalid("a turned side turns through a positive angle of at most a whole turn");
+    }
+    let axis =
+        axis.unit().ok_or_else(|| Error::InvalidInput("a turn's axis has no direction".into()))?;
+    let r = Rail::of_curve(curve, range.0, range.1)?;
+    let (pts, w) = split(&r.pw);
+    let arcs = (angle / FRAC_PI_2).ceil().max(1.0) as usize;
+    let step = angle / arcs as f64;
+    // An arc's middle control point lies where its end tangents meet, `1/cos(step/2)` out from
+    // the axis, weighted `cos(step/2)`.
+    let half = (0.5 * step).cos();
+    let mut ku = vec![0.0; 3];
+    for k in 1..arcs {
+        let t = step * k as f64;
+        ku.extend([t, t]);
+    }
+    ku.extend([angle; 3]);
+    let nu = 2 * arcs + 1;
+    let mut net = Vec::with_capacity(nu * pts.len());
+    let mut weights = Vec::with_capacity(nu * pts.len());
+    for i in 0..nu {
+        let turn = Transform::rotation(origin, axis, 0.5 * step * i as f64);
+        let (out, wa) = if i % 2 == 0 { (1.0, 1.0) } else { (1.0 / half, half) };
+        for (j, &p) in pts.iter().enumerate() {
+            let foot = origin + axis * axis.dot(p - origin);
+            net.push(foot + (turn.point(p) - foot) * out);
+            weights.push(wa * w.as_ref().and_then(|w| w.get(j).copied()).unwrap_or(1.0));
+        }
+    }
+    Ok(Surface::Nurbs(Box::new(NurbsSurface::new(
+        (2, r.degree),
+        (ku, r.knots.clone()),
+        (nu, pts.len()),
+        net,
+        Some(weights),
     )?)))
 }
 
@@ -745,6 +798,71 @@ mod track_tests {
     fn exact(p: Point3, t: f64) -> Point3 {
         let (s, c) = t.sin_cos();
         Point3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z + 0.5 * t)
+    }
+
+    /// A circle in no plane through z, turned 2 radians about z: every point of its side lies on
+    /// the circle turned, by the meridian section (its distance in the half plane of z from the
+    /// circle's (distance from z, height) curve, the nearest found by a ternary search about each
+    /// circle point at its height; distance from z by height alone is ill-conditioned at the
+    /// circle's top and bottom), and its first and last `u` lines are the circle and the circle
+    /// turned.
+    #[test]
+    fn a_circle_off_the_meridians_turns_exactly() {
+        use crate::geom::Circle;
+        let n = Vec3::new(1.0, 0.3, 0.5).unit().unwrap();
+        let x = n.cross(Vec3::Z).unit().unwrap();
+        let (c, radius) = (Point3::new(6.0, 1.0, 2.0), 1.5);
+        let frame = Frame::new(c, n, x).unwrap();
+        let circle = Curve::Circle(Circle { frame, radius });
+        let angle = 2.0;
+        let rho = |p: Point3| p.x.hypot(p.y);
+        // The circle's points at height z (two), and their distances from z.
+        let (a, b) = (radius * frame.x.z, radius * frame.y.z);
+        let (m, phi) = (a.hypot(b), b.atan2(a));
+        let at = |t: f64| c + (frame.x * t.cos() + frame.y * t.sin()) * radius;
+        for range in [(0.0, TAU), (0.4, 3.9)] {
+            let s = turned_side(Point3::ZERO, Vec3::Z, &circle, range, angle).unwrap();
+            for i in 0..=24 {
+                for j in 0..=24 {
+                    let (u, v) = (angle * f64::from(i) / 24.0, f64::from(j) / 24.0);
+                    let p = s.eval(u, v);
+                    let k = ((p.z - c.z) / m).clamp(-1.0, 1.0).acos();
+                    let off = |t: f64| (rho(at(t)) - rho(p)).hypot(at(t).z - p.z);
+                    let nearest = |t0: f64| {
+                        let (mut lo, mut hi) = (t0 - 0.05, t0 + 0.05);
+                        for _ in 0..100 {
+                            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                            if off(a) < off(b) { hi = b } else { lo = a }
+                        }
+                        off(0.5 * (lo + hi))
+                    };
+                    let gap = nearest(phi + k).min(nearest(phi - k));
+                    assert!(
+                        gap < 1e-12,
+                        "range {range:?} sample ({i}, {j}) at ({u}, {v}): off the turned circle by {gap:e}"
+                    );
+                }
+                let v = f64::from(i) / 24.0;
+                let turned = Transform::rotation(Point3::ZERO, Vec3::Z, angle);
+                let t = range.0 + (range.1 - range.0) * v;
+                // the ends of each `v` line: on the circle and on the circle turned
+                let (p0, p1) = (s.eval(0.0, v), turned.inverse().point(s.eval(angle, v)));
+                for (end, p) in [(0, p0), (1, p1)] {
+                    let (rad, out) = (((p - c).norm() - radius).abs(), n.dot(p - c).abs());
+                    assert!(
+                        rad < 1e-12 && out < 1e-12,
+                        "range {range:?} v {v} u end {end}: off the circle by {rad:e} radially, {out:e} out of its plane"
+                    );
+                }
+                if i == 0 || i == 24 {
+                    let gap = p0.dist(at(t));
+                    assert!(
+                        gap < 1e-12,
+                        "range {range:?} v {v}: the side's start is {gap:e} from the arc's end"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

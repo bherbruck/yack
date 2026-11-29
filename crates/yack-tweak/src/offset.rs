@@ -365,6 +365,43 @@ pub fn offset_surface(s: &Surface, d: f64) -> Result<Surface> {
             major: t.major,
             minor: positive(t.minor + d, "torus")?,
         }),
+        // A NURBS patch lying on a ball (a rational sphere, as a nurbs_solid ball is): its offset
+        // is the same patch scaled about the ball's centre, point for point and exactly.
+        Surface::Nurbs(n) if let Some((centre, r)) = on_a_ball(n) => {
+            let (u0, u1) = n.domain().0;
+            let (v0, v1) = n.domain().1;
+            let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+            let out = s.normal(u, v).dot(n.eval(u, v) - centre) > 0.0;
+            let k = positive(if out { r + d } else { r - d }, "ball")? / r;
+            let ctrl = n.control_points().iter().map(|&q| centre + (q - centre) * k).collect();
+            Surface::Nurbs(Box::new(n.with_control_points(ctrl)?))
+        }
         other => return unsupported(&format!("offsetting a {} face", other.kind())),
     })
+}
+
+/// The centre and radius of the ball a NURBS patch lies on, if it lies on one: four of its points
+/// far apart give the ball, and a 9 × 9 grid over its domain must lie on it to the linear tolerance.
+pub(crate) fn on_a_ball(n: &crate::geom::NurbsSurface) -> Option<(Point3, f64)> {
+    let ((u0, u1), (v0, v1)) = n.domain();
+    let grid: Vec<Point3> = (0..=8)
+        .flat_map(|i| (0..=8).map(move |j| (u0 + (u1 - u0) * f64::from(i) / 8.0, v0 + (v1 - v0) * f64::from(j) / 8.0)))
+        .map(|(u, v)| n.eval(u, v))
+        .collect();
+    let &p0 = grid.first()?;
+    let far = |f: &dyn Fn(Point3) -> f64| grid.iter().copied().max_by(|a, b| f(*a).total_cmp(&f(*b)));
+    let p1 = far(&|q| q.dist(p0))?;
+    let axis = (p1 - p0).unit()?;
+    let p2 = far(&|q| (q - p0).cross(axis).norm())?;
+    let normal = axis.cross(p2 - p0).unit()?;
+    let p3 = far(&|q| (q - p0).dot(normal).abs())?;
+    // The centre c solves 2(pk − p0)·c = |pk|² − |p0|² for k = 1, 2, 3.
+    let rows = [p1 - p0, p2 - p0, p3 - p0];
+    let rhs: Vec<f64> = [p1, p2, p3].iter().map(|q| 0.5 * (q.dot(*q) - p0.dot(p0))).collect();
+    let a: Vec<f64> = rows.iter().flat_map(|r| [r.x, r.y, r.z]).collect();
+    let c = crate::numeric::solve_dense(a, rhs, 3, 1).ok()?;
+    let &[cx, cy, cz] = c.as_slice() else { return None };
+    let centre = Point3::new(cx, cy, cz);
+    let r = centre.dist(p0);
+    (r > tol::LINEAR && grid.iter().all(|q| (q.dist(centre) - r).abs() <= tol::LINEAR)).then_some((centre, r))
 }

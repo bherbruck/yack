@@ -43,14 +43,23 @@ fn chain(b: &Brep) -> Vec<FaceId> {
 /// The result: the block with four vertical edges rounded 3: 20*12*8 - 4 * 8 * 9 * (1 - pi/4).
 const WANT: f64 = 20.0 * 12.0 * 8.0 - 4.0 * 8.0 * 9.0 * (1.0 - PI / 4.0);
 
-/// Open defect (w-h5, tracker's delete_faces id): the native `delete_faces` returns the rounded solid unchanged for the whole
-/// chain (volume 1845.87 against 1858.19). Un-ignore once it heals the gap.
+/// The whole chain deleted heals to the block with its corners rounded (the prism of the chain's lower rim, rim_prism.rs).
 #[test]
-#[ignore = "native delete_faces leaves the rim chain's rounds in place (probe_what_delete_faces_does_to_parts_of_the_chain prints what it does to parts)"]
 fn a_rounded_boxs_top_rim_chain_deleted_leaves_the_box_with_its_corners_rounded() {
     let r = rimmed();
     let healed = yack_edit::delete_faces(&r, &chain(&r)).expect("the native delete_faces declined");
     assert!((measure::volume(&healed) - WANT).abs() < 1e-6 * WANT, "{} against {WANT}", measure::volume(&healed));
+}
+
+/// Deleting one corner torus of the rimmed box is refused: its neighbours that read as "in front" are rounds tangent to it, which say nothing of
+/// which side the gap lies on; the answer used to lose 3.2 of volume where the delete must add material.
+#[test]
+fn deleting_one_corner_round_of_a_rimmed_box_is_refused_not_answered_with_less_volume() {
+    let r = rimmed();
+    let tori: Vec<_> = r.face_ids().filter(|&f| matches!(r.face(f).surface, Surface::Torus(_))).collect();
+    let one = tori.first().copied().unwrap();
+    let got = yack_edit::delete_faces(&r, &[one]);
+    assert!(matches!(got, Err(yack_base::kernel::Error::Unsupported(_))), "{:?}", got.map(|b| measure::volume(&b)));
 }
 
 /// Prints what the native delete_faces does to parts of the chain (run with --nocapture); asserts only what is already true:

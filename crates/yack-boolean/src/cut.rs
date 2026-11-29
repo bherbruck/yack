@@ -195,18 +195,20 @@ impl<'a> Work<'a> {
                     })
                 })
             });
+            // A curve every sample of which runs along some edge of the contact is that contact read
+            // again: not necessarily one edge, since a contact along a meridian is split into several.
             curves.retain(|c| {
-                !on_edges.iter().any(|&bi| {
-                    (0..=8).all(|k| {
-                        along(
-                            bi,
-                            c.curve
-                                .eval(c.range.0 + (c.range.1 - c.range.0) * k as f64 / 8.0),
-                        )
-                    })
+                !(0..=8).all(|k| {
+                    let at = c.curve.eval(c.range.0 + (c.range.1 - c.range.0) * k as f64 / 8.0);
+                    on_edges.iter().any(|&bi| along(bi, at))
                 })
             });
             for p in points {
+                // A point inside the tube of an edge the faces are tangent along is that contact's own, and
+                // the contact already has its vertices: a second, a hair off, would make a sliver.
+                if tubes.iter().any(|(c, r, w)| csi::curve_distance(c, *r, p).0 <= *w) {
+                    continue;
+                }
                 let inside = self.faces.get(fa).zip(self.faces.get(fb)).is_some_and(|(a, b)| {
                     a.dom.locate(p) != Where::Outside && b.dom.locate(p) != Where::Outside
                 });
@@ -578,6 +580,34 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// Whether piece `i` runs along piece `j` of a tangent cut: a cut of two faces that touch without
+    /// crossing is found at a hair off the true contact where the surfaces are only fitted (a spline
+    /// sweep's inner sheet, whose fit leaves its end a millionth of a millimetre astray), so another
+    /// piece along the same contact, such as a face's own edge, is no nearer it than that. Each
+    /// sample of `i` is on both faces the cut is of, to within `within`, and near the cut's curve all
+    /// the same ([`NEAR_MARCHED`]). The strip between the two lies where the two surfaces are within
+    /// the tolerance of each other, so it holds no material the tolerance resolves.
+    fn along_tangent_cut(&self, i: usize, j: usize, within: f64) -> bool {
+        let Some(pj) = self.pieces.get(j) else {
+            return false;
+        };
+        let Some(base) = self.bases.get(pj.base) else {
+            return false;
+        };
+        let (BaseKind::Cut { fa, fb, tangent: true }, Some(curve)) = (&base.kind, base.curve.as_ref()) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.faces.get(*fa), self.faces.get(*fb)) else {
+            return false;
+        };
+        [0.25, 0.5, 0.75].iter().all(|&f| {
+            let p = self.piece_point(i, f);
+            geom::distance_to(&a.dom.surface, p) <= within
+                && geom::distance_to(&b.dom.surface, p) <= within
+                && csi::curve_distance(curve, pj.range, p).0 <= NEAR_MARCHED
+        })
+    }
+
     /// Step 2b: pieces that run along each other become one, the lowest-ranked.
     pub(super) fn dedup(&mut self) {
         let n = self.pieces.len();
@@ -614,7 +644,9 @@ impl<'a> Work<'a> {
                     let same = [0.25, 0.5, 0.75].iter().all(|&f| {
                         csi::curve_distance(cj, pj.range, self.piece_point(i, f)).0 <= within
                     }) || self.along_marched(i, j, within)
-                        || self.along_marched(j, i, within);
+                        || self.along_marched(j, i, within)
+                        || self.along_tangent_cut(i, j, within)
+                        || self.along_tangent_cut(j, i, within);
                     if same {
                         let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
                         if ri != rj {

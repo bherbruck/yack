@@ -64,7 +64,11 @@ pub(crate) fn offset_inward(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     // refusal stands if that declines too. A refusal of the input is never rescued.
     match moved_inward(s, d, feature) {
         Err(e @ (Error::Unsupported(_) | Error::InvalidResult(_) | Error::Numerical(_))) => {
-            crate::erode_band::erode(s, d, feature).map_err(|_| e)
+            // The band for a solid of planes or one turned about an axis; a prism on a convex outline
+            // by its trimmed offset.
+            crate::erode_band::erode(s, d, feature)
+                .or_else(|_| crate::prism_erode::shrunk(s, d, feature).unwrap_or_else(|| Err(Error::Unsupported("no shrink rebuilds this".into()))))
+                .map_err(|_| e)
         }
         r => r,
     }
@@ -811,6 +815,10 @@ mod tests {
             })
             .sum();
         let grown = crate::glue::offset(&q, r).unwrap();
+        // Every face has an origin in Q by the History's own reading of its names (Q's four sides
+        // share one name, so a slab is named for its face by id, not by that name).
+        let history = crate::topo::history::derive(&[&q], &grown, "offset", &[]);
+        assert!(history.faces.iter().all(|(_, _, o)| !o.is_empty()), "{:?}", history.faces);
         let (vq, sq) = (measure::volume(&q), measure::area(&q));
         close(measure::volume(&grown), vq + sq * r + m * r * r + 4.0 / 3.0 * PI * r * r * r);
         close(measure::area(&grown), sq + 2.0 * m * r + 4.0 * PI * r * r);
@@ -818,53 +826,81 @@ mod tests {
         assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
     }
 
-    /// A box [o, o + size] grown by `d`, exactly: its three stretched slabs, a cylinder along each
-    /// of its twelve edges and a ball at each of its eight corners, their union (the reference the
-    /// conformance generator builds).
-    fn grown_box(o: [f64; 3], size: [f64; 3], d: f64) -> Brep {
-        let v = |x: f64, y: f64, z: f64| crate::math::Vec3::new(x, y, z);
-        let (a, b, c) = (size[0], size[1], size[2]);
-        let at = |x: f64, y: f64, z: f64| Frame::WORLD.translated(v(o[0] + x, o[1] + y, o[2] + z));
-        let mut parts = vec![
-            crate::primitive::block(&at(-d, 0.0, 0.0), v(a + 2.0 * d, b, c), "g").unwrap(),
-            crate::primitive::block(&at(0.0, -d, 0.0), v(a, b + 2.0 * d, c), "g").unwrap(),
-            crate::primitive::block(&at(0.0, 0.0, -d), v(a, b, c + 2.0 * d), "g").unwrap(),
-        ];
-        for (y, z) in [(0.0, 0.0), (b, 0.0), (0.0, c), (b, c)] {
-            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0], o[1] + y, o[2] + z), crate::math::Vec3::X).unwrap(), d, a, "g").unwrap());
-        }
-        for (x, z) in [(0.0, 0.0), (a, 0.0), (0.0, c), (a, c)] {
-            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0] + x, o[1], o[2] + z), crate::math::Vec3::Y).unwrap(), d, b, "g").unwrap());
-        }
-        for (x, y) in [(0.0, 0.0), (a, 0.0), (0.0, b), (a, b)] {
-            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0] + x, o[1] + y, o[2]), crate::math::Vec3::Z).unwrap(), d, c, "g").unwrap());
-        }
-        for x in [0.0, a] {
-            for y in [0.0, b] {
-                for z in [0.0, c] {
-                    parts.push(crate::primitive::sphere(&at(x, y, z), d, "g").unwrap());
+    /// The growth by `d` of the prism on the L (0,0), (w,0), (w,t), (t,t), (t,h), (0,h), `z` tall,
+    /// exactly, where t < w − d (arm A is long enough) and h − t may be shorter than d. The slice at
+    /// height ζ is the L's plane offset by r = √(d² − e²), e the distance of ζ outside [0, z]; that
+    /// offset's area is the L's, its perimeter times r, the five convex corners' quarter discs
+    /// (5π/4) r², less the overlap of the two strips at the reflex corner, r·min(r, s) with s = h − t,
+    /// less, where r > s, the overlap of strip A with the corner disc at (t, h), ∫₀^{r−s} √(r² − u²) du.
+    /// So V = z·A₂(d) + 2∫₀^d A₂(√(d² − e²)) de, by Gauss–Legendre in e = d sin φ split at r = s, and A
+    /// is dV/dd, by Richardson's central differences.
+    fn grown_l(w: f64, t: f64, h: f64, z: f64, d: f64) -> (f64, f64) {
+        let (al, p, s) = (w * t + t * (h - t), 2.0 * (w + h), h - t);
+        let disc = |r: f64, a: f64| 0.5 * (a * (r * r - a * a).max(0.0).sqrt() + r * r * (a / r).min(1.0).asin());
+        let a2 = |r: f64| al + p * r + 1.25 * PI * r * r - r * r.min(s) - if r > s { disc(r, r - s) } else { 0.0 };
+        // 60 Gauss–Legendre nodes on [−1, 1], by Newton on the Legendre polynomial.
+        let n = 60;
+        let nodes: Vec<(f64, f64)> = (1..=n)
+            .map(|i| {
+                let mut x = (PI * (f64::from(i) - 0.25) / (f64::from(n) + 0.5)).cos();
+                let mut dp = 1.0;
+                for _ in 0..100 {
+                    let (mut p0, mut p1) = (1.0, x);
+                    for k in 2..=n {
+                        let k = f64::from(k);
+                        (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                    }
+                    dp = f64::from(n) * (x * p1 - p0) / (x * x - 1.0);
+                    let step = p1 / dp;
+                    x -= step;
+                    if step.abs() < 1e-16 {
+                        break;
+                    }
                 }
-            }
-        }
-        let refs: Vec<&Brep> = parts.iter().collect();
-        crate::boolean::union_all(&refs).unwrap()
+                (x, 2.0 / ((1.0 - x * x) * dp * dp))
+            })
+            .collect();
+        let quad = |f: &dyn Fn(f64) -> f64, lo: f64, hi: f64| nodes.iter().map(|&(x, wt)| wt * f(0.5 * (lo + hi) + 0.5 * (hi - lo) * x)).sum::<f64>() * 0.5 * (hi - lo);
+        let v = |dd: f64| {
+            let f = |ph: f64| a2(dd * ph.cos()) * dd * ph.cos();
+            let caps = if dd > s {
+                let k = (s / dd).acos();
+                quad(&f, 0.0, k) + quad(&f, k, std::f64::consts::FRAC_PI_2)
+            } else {
+                quad(&f, 0.0, std::f64::consts::FRAC_PI_2)
+            };
+            z * a2(dd) + 2.0 * caps
+        };
+        let e = 1e-4;
+        let wide = (v(d + e) - v(d - e)) / (2.0 * e);
+        let narrow = (v(d + e / 2.0) - v(d - e / 2.0)) / e;
+        (v(d), (4.0 * narrow - wide) / 3.0)
     }
 
     #[test]
-    fn an_l_prism_grown_past_its_arms_is_its_arm_boxes_grown() {
-        // Conformance offset-l-prisms seed 6 (f895aed8f528dcce): an L prism grown by d, past half
-        // its arms' widths. The growth of a union is the union of the growths, so the reference is
-        // the L's two arm boxes each grown exactly (slabs, edge cylinders, corner balls). Through
-        // glue::offset (the facade's route) the band builds it; the faces' moves and their mitred
-        // rounds kept a wrong patch at the reflex corner (−3.76e-3 mm³, +0.236 mm²).
+    fn an_l_prism_grown_past_its_short_arm_is_its_exact_parallel_body() {
+        // Conformance offset-l-prisms seed 6 (f895aed8f528dcce): an L prism grown by d, past its arm B's
+        // inner length h − t = 1.888 < d, where the generator's closed form (the full reflex square)
+        // no longer holds. The reference is the parallel body by slices (`grown_l`), which drops back
+        // to that closed form when the truncation is left out.
         let (w, t, h, z, d) = (5.570341544402837, 3.333126245467356, 5.221303402488591, 5.127732727355324, 1.9085504644368492);
         let l = prism(&[[0.0, 0.0], [w, 0.0], [w, t], [t, t], [t, h], [0.0, h]], z);
         let grown = crate::glue::offset(&l, d).unwrap();
-        let reference = crate::boolean::union(&grown_box([0.0, 0.0, 0.0], [w, t, z], d), &grown_box([0.0, 0.0, 0.0], [t, h, z], d)).unwrap();
-        close(measure::volume(&grown), measure::volume(&reference));
-        close(measure::area(&grown), measure::area(&reference));
+        let (v, a) = grown_l(w, t, h, z, d);
+        assert!((measure::volume(&grown) - v).abs() < 1e-9 * v, "{} against {v}", measure::volume(&grown));
+        assert!((measure::area(&grown) - a).abs() < 1e-8 * a, "{} against {a}", measure::area(&grown));
         assert!(crate::check::check(&grown).is_empty());
         assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
+        // Within both arms (d below h − t), the slices are the generator's closed form.
+        let d = 1.5;
+        let (v, a) = grown_l(w, t, h, z, d);
+        let k = 1.0 - PI / 4.0;
+        let block = |x: f64, y: f64| {
+            (x * y * z + 2.0 * d * (x * y + y * z + z * x) + PI * d * d * (x + y + z) + 4.0 / 3.0 * PI * d.powi(3), 2.0 * (x * y + y * z + z * x) + 2.0 * PI * d * (x + y + z) + 4.0 * PI * d * d)
+        };
+        let ((va, sa), (vb, sb), (vc, sc)) = (block(w, t), block(t, h), block(t, t));
+        assert!((v - (va + vb - vc - k * (z * d * d + 4.0 / 3.0 * d.powi(3)))).abs() < 1e-9 * v);
+        assert!((a - (sa + sb - sc - k * (2.0 * z * d + 4.0 * d * d))).abs() < 1e-8 * a);
     }
 
     #[test]

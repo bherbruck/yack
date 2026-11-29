@@ -882,11 +882,10 @@ fn the_springrep_offset_faces_rung_names_its_faces_and_falls_through_to_cadrs() 
     Ok(())
 }
 
-/// TODO(w-h1): the merged bores' offset on springrep's rung (the holes rescue) leaves 2 of its 8
-/// faces without a History origin (bench edit/holes-widened-until-merged: 6/8; cadrs 8/8).
+/// The merged bores' offset on springrep's rung (w-h1's holes rescue): the re-drilled bore walls
+/// carry their old walls' names (w-h1-159), so every face has a History origin (invariant 3).
 #[cfg(feature = "bakeoff")]
 #[test]
-#[ignore = "w-h1: offset_faces' holes rescue leaves 2 of the merged bores' faces without an origin"]
 fn the_springrep_offset_faces_rung_names_merged_bores_for_history() -> Result<()> {
     let left = cylinder(&Frame::at([15.0, 15.0, -1.0]), 3.0, 10.0)?;
     let right = cylinder(&Frame::at([25.0, 15.0, -1.0]), 3.0, 10.0)?;

@@ -35,9 +35,11 @@ pub fn grow_turned(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
         Vec2::new((q - k * z).norm(), z)
     };
     let mut pieces: Vec<Brep> = vec![s.clone()];
-    for (n, f) in s.face_ids().enumerate() {
+    for f in s.face_ids() {
         let region = slab(s, f, (0.0, d), (o, k), &at).ok_or_else(|| no("a face it cannot sweep"))?;
-        pieces.push(turn(&region, (o, k), &format!("grown_f{n}"), feature)?);
+        // Named for its face by id (`inner_f<k>`): faces of `s` may share a name, which then
+        // points at none of them.
+        pieces.push(named_all(turn(&region, (o, k), "grown", feature)?, Naming::Inner.of_slab(s, f, feature)));
     }
     for (n, e) in s.edge_ids().enumerate() {
         let x = s.edge(e);
@@ -117,20 +119,20 @@ pub(crate) fn turned_band(s: &Brep, skip: &[FaceId], d: f64, feature: &str, nami
     boolean::union_all(&refs)
 }
 
-/// How a band names its slabs: for the faces they sweep (an erosion's or a growth's faces are
-/// those faces moved), or as `<feature>.inner_f<k>`, the k-th face's inside (a shell's wall).
-/// Tubes and balls are `<feature>.round_e<k>` and `<feature>.corner_v<k>` either way.
+/// How a band names its slabs: `<feature>.inner_f<k>`, the k-th face swept, by id. A face's own
+/// names could be shared with other faces (the sides of a split block), and then point at none of
+/// them; the id always points at its face. Tubes and balls are `<feature>.round_e<k>` and
+/// `<feature>.corner_v<k>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Naming {
-    Source,
     Inner,
 }
 
 impl Naming {
     /// The names of face `f`'s slab.
     pub(crate) fn of_slab(self, s: &Brep, f: FaceId, feature: &str) -> std::collections::BTreeSet<crate::topo::FaceName> {
+        let _ = s;
         match self {
-            Naming::Source => s.face(f).names.clone(),
             Naming::Inner => [crate::topo::FaceName::new(feature, format!("inner_f{}", f.index()))].into(),
         }
     }

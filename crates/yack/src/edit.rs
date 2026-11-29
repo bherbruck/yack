@@ -499,13 +499,10 @@ impl Solid {
         }
         // yack-swept's native rung first (bake-off doc/donors.md: 11 of the 23 bench cases, 0 wrong),
         // then cadrs for what it declines
-        ladder::ladder(
-            "swept",
-            &[
-                ladder::Rung { name: "native", run: &|| crate::engine_swept::swept(self, motion) },
-                ladder::Rung { name: "cadrs", run: &|| engine_cadrs::swept(self, motion) },
-            ],
-        )
+        // (a path motion: cadrs first, yack-swept's along-a-path behind it until its bake-off)
+        let native = ladder::Rung { name: "native", run: &|| crate::engine_swept::swept(self, motion) };
+        let cadrs = ladder::Rung { name: "cadrs", run: &|| engine_cadrs::swept(self, motion) };
+        ladder::ladder("swept", &if motion.along_a_path() { [cadrs, native] } else { [native, cadrs] })
     }
 
     /// The sweep from yack's own rungs only (no cadrs rung): for rungs that must not contain cadrs,

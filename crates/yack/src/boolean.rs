@@ -183,28 +183,28 @@ impl Solid {
             return Ok(self.clone());
         }
         firewall::op(op, &[self, tool], || {
-            ladder::ladder(
-                op,
-                &[
-                    // native first (bake-off doc/donors.md: the 11 cases it builds, all equal to
-                    // cadrs within 1e-9): the tool swept by yack-swept alone and taken away by
-                    // yack's boolean, nothing from cadrs; cadrs for what it declines
-                    ladder::Rung {
-                        name: "native",
-                        run: &|| {
-                            // the faces the tool's sweep makes are this op's new faces: its feature
-                            // goes on the answer, so the History names their sweep's origins
-                            let swept = tool.swept_native(motion)?;
-                            let cut = self.difference_native(&swept)?;
-                            Ok(match swept.feature_name() {
-                                Some(f) => cut.with_feature(f),
-                                None => cut,
-                            })
-                        },
+            // (a path motion: cadrs first, the native rung behind it until its bake-off)
+            let rungs = [
+                // native first (bake-off doc/donors.md: the 11 cases it builds, all equal to
+                // cadrs within 1e-9): the tool swept by yack-swept alone and taken away by
+                // yack's boolean, nothing from cadrs; cadrs for what it declines
+                ladder::Rung {
+                    name: "native",
+                    run: &|| {
+                        // the faces the tool's sweep makes are this op's new faces: its feature
+                        // goes on the answer, so the History names their sweep's origins
+                        let swept = tool.swept_native(motion)?;
+                        let cut = self.difference_native(&swept)?;
+                        Ok(match swept.feature_name() {
+                            Some(f) => cut.with_feature(f),
+                            None => cut,
+                        })
                     },
-                    ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
-                ],
-            )
+                },
+                ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
+            ];
+            let [native, cadrs] = rungs;
+            ladder::ladder(op, &if motion.along_a_path() { [cadrs, native] } else { [native, cadrs] })
         })
     }
 
