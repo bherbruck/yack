@@ -35,6 +35,17 @@ pub(crate) fn erode(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
 }
 
 
+/// `s` grown by `d`, where `s` has plane faces and straight edges only: the solid and the band
+/// within `d` of its boundary, `S ⊕ B_d = S ∪ (∂S ⊕ B_d)`. Its outside is the band's: the slabs'
+/// fronts named for their faces, tubes `<feature>.round_e<k>`, balls `<feature>.corner_v<k>`.
+pub(crate) fn grow(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
+    if d.is_nan() || d <= tol::LINEAR {
+        return Err(Error::InvalidInput("a growth must be positive".into()));
+    }
+    let band = planar_band(s, d, feature).ok_or_else(|| Error::Unsupported("a growth by the band of a solid that is not planar".into()))??;
+    boolean::union(s, &band)
+}
+
 /// The band within `d` of the boundary of `s` when every face is a plane bounded by straight
 /// edges: each face's polygon (with its holes) extruded `d` to either side, a cylinder of radius
 /// `d` along each edge and a ball at each vertex. `None` where a face or an edge is of another kind.

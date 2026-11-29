@@ -46,7 +46,21 @@ struct Strategy {
 }
 
 /// The strategies in the order they are tried (doc/donors.md orders them once there are two).
-const STRATEGIES: &[Strategy] = &[Strategy { name: "by-faces", run: by_faces::swept }];
+const STRATEGIES: &[Strategy] = &[
+    Strategy { name: "by-faces", run: by_faces::swept },
+    Strategy { name: "envelope", run: envelope_slides },
+];
+
+/// The envelope strategy (M4, w-h5/w-h6) for slides only: its turns and screws wait for their own routed oracles
+/// (a slide of an ellipsoid is the first, `crates/yack/tests/swept_envelope.rs`), the rest decline.
+fn envelope_slides(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> {
+    match motion {
+        Motion::Slide { by } => {
+            envelope::sweep::solid(body, &envelope::motion::Motion::Slide(*by), feature)
+        }
+        _ => Err(Error::Unsupported("the envelope strategy answers slides only so far".into())),
+    }
+}
 
 /// Everything `body` passes through as it moves by `motion`: the first strategy's answer that
 /// passes the checker. Faces carried over from `body` keep their names; faces it makes are named
@@ -193,11 +207,26 @@ mod tests {
         assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
     }
 
+    /// A ring (torus R 5, r 1) slid by (3, 0, 4), 5 long: by-faces declines it and the envelope answers. Its volume is its own
+    /// (2 pi^2 R r^2) and the slide times its shadow on a plane square to the slide. The shadow is what a disc of radius r
+    /// covers going round the projection of the core circle, an ellipse of semi-axes R and R * 0.8 (the core lies in the
+    /// plane z = 0 and the slide's z part is 4/5); a ribbon of width 2r about a closed curve of length P, whose own
+    /// curvature radius b^2/a = 3.2 is over r so the ribbon does not fold: its area is 2 r P. P is quadratured here.
     #[test]
-    fn a_ring_slid_aslant_declines() {
+    fn a_ring_slid_aslant_sweeps_its_volume_and_its_shadow_times_the_slide() {
         let ring = yack_build::primitive::torus(&Frame::WORLD, 5.0, 1.0, "ring").unwrap();
-        let s = swept(&ring, &Motion::Slide { by: Vec3::new(3.0, 0.0, 4.0) }, "f");
-        assert!(matches!(s, Err(Error::Unsupported(_))), "{s:?}");
+        let s = swept(&ring, &Motion::Slide { by: Vec3::new(3.0, 0.0, 4.0) }, "f").unwrap();
+        let (a, b) = (5.0_f64, 4.0_f64);
+        let n = 20000;
+        let h = std::f64::consts::TAU / n as f64;
+        let perimeter: f64 = (0..n)
+            .map(|k| {
+                let t = (k as f64 + 0.5) * h;
+                h * (a * a * t.sin() * t.sin() + b * b * t.cos() * t.cos()).sqrt()
+            })
+            .sum();
+        let want = 2.0 * std::f64::consts::PI.powi(2) * 5.0 + 5.0 * 2.0 * perimeter;
+        near(yack_measure::volume(&s), want);
     }
 
     #[test]
@@ -453,6 +482,59 @@ mod tests {
         // As it stands: the closed form, or a decline (never a wrong answer, never InvalidInput).
         let (frustum, screw, want) = screwed_frustum();
         match swept(&frustum, &screw, "f") {
+            Ok(s) => near(yack_measure::volume(&s), want),
+            Err(e) => assert!(matches!(e, Error::Unsupported(_)), "{e:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ball_screwed_six_turns_is_a_tube_round_its_helix() {
+        // brep-bench swept/ball-thread-groove's tool: r 1 about (5, 0, −2), 2160° about z at 4 a
+        // turn (c = 2/π): the tube round its centre's helix, πr² times its length 12π·√(25 + c²)
+        // (Pappus: the helix bends no tighter than (25 + c²)/5 > 1, and a turn's rise 4 > 2r), and
+        // the ball.
+        let pi = std::f64::consts::PI;
+        let frame = Frame::new(Point3::new(5.0, 0.0, -2.0), Vec3::Z, Vec3::X).unwrap();
+        let ball = yack_build::primitive::sphere(&frame, 1.0, "ball").unwrap();
+        let screw = Motion::Screw {
+            axis_point: Point3::ZERO,
+            axis: Vec3::Z,
+            from: 0.0,
+            to: 12.0 * pi,
+            rise: Rise::PerTurn(4.0),
+        };
+        let c = 2.0 / pi;
+        let want = pi * 12.0 * pi * (25.0 + c * c).sqrt() + 4.0 * pi / 3.0;
+        near(yack_measure::volume(&swept(&ball, &screw, "f").unwrap()), want);
+    }
+
+    /// brep-bench swept/rod-spun-about-a-line-through-it: the rod r 0.5 along x from −3 to 5,
+    /// 120° about z, and its exact-model volume (scratchpad/w-h4/rodspun.py: at height z the
+    /// section x ∈ [−3, 5], |y| ≤ √(0.25 − z²); each circle about z meets it in arcs, and the
+    /// turn covers each arc shifted by [0, 120°]): 41.68570629260758, which cadrs matches.
+    fn spun_rod() -> (Brep, Motion, f64) {
+        let frame = Frame::new(Point3::new(-3.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let rod = yack_build::primitive::cylinder(&frame, 0.5, 8.0, "rod").unwrap();
+        let turn = Motion::Turn {
+            axis_point: Point3::ZERO,
+            axis: Vec3::Z,
+            from: 0.0,
+            to: 2.0 * std::f64::consts::PI / 3.0,
+        };
+        (rod, turn, 41.68570629260758)
+    }
+
+    #[test]
+    #[ignore = "the rod's end circles lie in no plane of the axis: their sides need an exact rational revolution, not built yet"]
+    fn a_rod_through_the_axis_spun_a_third_of_a_turn() {
+        let (rod, turn, want) = spun_rod();
+        near(yack_measure::volume(&swept(&rod, &turn, "f").unwrap()), want);
+    }
+
+    #[test]
+    fn a_rod_through_the_axis_spun_answers_right_or_declines() {
+        let (rod, turn, want) = spun_rod();
+        match swept(&rod, &turn, "f") {
             Ok(s) => near(yack_measure::volume(&s), want),
             Err(e) => assert!(matches!(e, Error::Unsupported(_)), "{e:?}"),
         }

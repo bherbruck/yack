@@ -780,6 +780,45 @@ mod tests {
     }
 
     #[test]
+    fn a_pyramid_opened_by_a_ball_is_its_inner_body_grown_by_steiner() {
+        // brep-bench fillet/rectangular-pyramid-all-edges: a block 20 × 12 × 12 cut by two sides
+        // (normals (0, ±2, 1) through (0, ±6, 0)) and two ends ((±6, 0, 5) through (±10, 0, 0)),
+        // shrunk by 3/2 and grown back. The shrunk body Q is a convex polyhedron of planes, and a
+        // convex body grown by r holds Steiner's V(Q) + S(Q)r + M(Q)r² + 4πr³/3, its outside
+        // S(Q) + 2M(Q)r + 4πr², with M(Q) = ½Σ L·θ over Q's edges (θ the turn between its faces'
+        // normals). Q's own measures are read from Q; the growth is the band's (its apex, where four
+        // faces meet, is no corner of three that the rounds can take).
+        let block = crate::primitive::block(&Frame::WORLD.translated(crate::math::Vec3::new(-10.0, -6.0, 0.0)), crate::math::Vec3::new(20.0, 12.0, 12.0), "b").unwrap();
+        let cuts = [([0.0, 6.0, 0.0], [0.0, 2.0, 1.0]), ([0.0, -6.0, 0.0], [0.0, -2.0, 1.0]), ([10.0, 0.0, 0.0], [6.0, 0.0, 5.0]), ([-10.0, 0.0, 0.0], [-6.0, 0.0, 5.0])];
+        let pyramid = cuts.iter().fold(block, |s, (o, n)| {
+            let (o, n) = (crate::math::Vec3::new(o[0], o[1], o[2]), crate::math::Vec3::new(n[0], n[1], n[2]));
+            crate::boolean::difference(&s, &crate::boolean::half_space(&s, o, n).unwrap()).unwrap()
+        });
+        let r = 1.5;
+        let q = crate::offset(&pyramid, -r, "o").unwrap();
+        let normal = |f: FaceId| match &q.face(f).surface {
+            Surface::Plane(pl) => if q.face(f).reversed { -pl.frame.z } else { pl.frame.z },
+            _ => crate::math::Vec3::ZERO,
+        };
+        assert!(q.face_ids().all(|f| matches!(q.face(f).surface, Surface::Plane(_))));
+        let m: f64 = q
+            .edge_ids()
+            .map(|e| {
+                let x = q.edge(e);
+                let &[cf, cg] = q.edge_uses(e) else { return 0.0 };
+                let (n, k) = (normal(q.coedge_face(cf)), normal(q.coedge_face(cg)));
+                0.5 * q.vertex(x.start).point.dist(q.vertex(x.end).point) * n.dot(k).clamp(-1.0, 1.0).acos()
+            })
+            .sum();
+        let grown = crate::glue::offset(&q, r).unwrap();
+        let (vq, sq) = (measure::volume(&q), measure::area(&q));
+        close(measure::volume(&grown), vq + sq * r + m * r * r + 4.0 / 3.0 * PI * r * r * r);
+        close(measure::area(&grown), sq + 2.0 * m * r + 4.0 * PI * r * r);
+        assert!(crate::check::check(&grown).is_empty());
+        assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
+    }
+
+    #[test]
     fn an_inward_offset_that_eats_a_rod_declines() {
         // A rod of radius 1, 10 long: offset −0.5 is the rod of radius 0.5, 9 long; offset −1.5
         // leaves nothing of it: the faces' moves decline the collapse, and the band takes it all.

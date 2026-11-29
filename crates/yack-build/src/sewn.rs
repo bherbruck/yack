@@ -180,10 +180,12 @@ impl Side {
         self.ctrl.iter().zip(&o.ctrl).map(|(p, q)| p.dist(*q)).fold(0.0f64, f64::max)
     }
 
+    /// The side's curve: a B-spline up to the cubic (BSpline's own limit), past it, or rational,
+    /// a NURBS curve.
     fn curve(&self) -> Result<Curve> {
         Ok(match &self.weights {
-            None => Curve::BSpline(BSpline::new(self.degree, self.knots.clone(), self.ctrl.clone())?),
-            Some(w) => Curve::Nurbs(Box::new(NurbsCurve::new(self.degree, self.knots.clone(), self.ctrl.clone(), Some(w.clone()))?)),
+            None if self.degree <= 3 => Curve::BSpline(BSpline::new(self.degree, self.knots.clone(), self.ctrl.clone())?),
+            w => Curve::Nurbs(Box::new(NurbsCurve::new(self.degree, self.knots.clone(), self.ctrl.clone(), w.clone())?)),
         })
     }
 }
@@ -484,6 +486,42 @@ mod tests {
         assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
         let planes = b.face_ids().filter(|&f| matches!(b.face(f).surface, Surface::Plane(_))).count();
         assert_eq!((planes, b.face_ids().count()), (1, 5));
+    }
+
+    #[test]
+    fn quintic_sides_sew_as_nurbs_curves() {
+        // The 2-cube with its x-edges quintic Bézier lines (six points evenly along x, so still
+        // straight): degree 5 is past BSpline's cubic limit, so those sides are NURBS curves.
+        // Still 8.
+        let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let k5 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let run = |y: f64, z: f64| -> Vec<Point3> { (0..6).map(|i| p(0.4 * f64::from(i), y, z)).collect() };
+        let rev = |mut a: Vec<Point3>| {
+            a.reverse();
+            a
+        };
+        let quint = |along_u: Vec<Point3>, up: Vec3| Patch::Bspline {
+            degree: [5, 1],
+            knots: [k5.to_vec(), vec![0.0, 0.0, 1.0, 1.0]],
+            ctrl: along_u.iter().map(|&q| vec![q, q + up]).collect(),
+            weights: None,
+        };
+        let (ey, ez) = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 0.0, 2.0));
+        let (o, x, y, xy) = (p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, 2.0, 0.0), p(2.0, 2.0, 0.0));
+        let up = |q: Point3| q + ez;
+        let patches = vec![
+            quint(rev(run(0.0, 0.0)), ey),
+            quint(run(0.0, 2.0), ey),
+            quint(run(0.0, 0.0), ez),
+            quint(rev(run(2.0, 0.0)), ez),
+            Patch::Bezier { ctrl: quad(x, xy, up(xy), up(x)) },
+            Patch::Bezier { ctrl: quad(y, o, up(o), up(y)) },
+        ];
+        let b = sewn(&patches, "s").unwrap();
+        assert!(check::check(&b).is_empty(), "{:?}", check::check(&b));
+        let v = yack_measure::volume(&b);
+        assert!((v - 8.0).abs() <= 1e-9, "{v}");
+        assert!(b.edge_ids().any(|e| matches!(b.edge(e).curve, Some(Curve::Nurbs(_)))));
     }
 
     #[test]

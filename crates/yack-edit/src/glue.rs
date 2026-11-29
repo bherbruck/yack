@@ -35,7 +35,10 @@ pub fn offset(b: &Brep, distance: f64) -> Result<Brep> {
     // move's own refusal stands if that declines too. A refusal of the input is never rescued.
     match crate::offset(b, distance, "offset") {
         Err(e @ (Error::Unsupported(_) | Error::InvalidResult(_) | Error::Numerical(_))) if distance > 0.0 => {
-            crate::grow_turned::grow_turned(b, distance, "offset").map_err(|_| e)
+            // A turned solid by its turned pieces; one of plane faces by its band.
+            crate::grow_turned::grow_turned(b, distance, "offset")
+                .or_else(|_| crate::erode_band::grow(b, distance, "offset"))
+                .map_err(|_| e)
         }
         r => r,
     }

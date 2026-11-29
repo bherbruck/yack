@@ -18,7 +18,7 @@
 
 use yack_base::kernel::{Error, Result};
 use yack_build::build::PartFace;
-use yack_geom::{Cone, Curve, Cylinder, Plane, Revolution, Sphere, Surface, Torus};
+use yack_geom::{Circle, Cone, Curve, Cylinder, Plane, Revolution, Ruled, Sphere, Surface, Torus};
 use yack_math::kernel::{Frame, Point3, Transform, Vec3};
 
 use super::{Cut, Stand, Sweep, leans, middle_param, seam_safe};
@@ -108,6 +108,29 @@ pub(super) fn side(
         // A circle in a plane square to the axis turns within that plane: a piece of it.
         Curve::Circle(c) if c.frame.z.cross(axis).norm() <= yack_tol::ANGULAR => {
             Surface::Plane(Plane { frame: Frame::new(mid, out, c.frame.x)? })
+        }
+        // A straight piece skew to the axis sweeps a piece of a hyperboloid: each position of
+        // it is a ruling, so it is exactly the ruled surface between its ends' rails, the
+        // circles they turn on, from 0 to `angle` (`(1 − v)·a(u) + v·b(u)` is the piece turned
+        // by `u`), whose parameter lines are the prism's own edges.
+        Curve::Line(l)
+            if l.dir.cross(axis).dot(mid - origin).abs() > yack_tol::LINEAR
+                && (ends.0 - foot(ends.0)).norm() > yack_tol::LINEAR
+                && (ends.1 - foot(ends.1)).norm() > yack_tol::LINEAR =>
+        {
+            let rail = |p: Point3| -> Result<Curve> {
+                let out = p - foot(p);
+                Ok(Curve::Circle(Circle {
+                    frame: Frame::new(foot(p), axis, out)?,
+                    radius: out.norm(),
+                }))
+            };
+            Surface::Ruled(Box::new(Ruled {
+                a: rail(ends.0)?,
+                a_range: (0.0, angle),
+                b: rail(ends.1)?,
+                b_range: (0.0, angle),
+            }))
         }
         // Anything else as a whole turn sweeps it (a torus or sphere for a circle in a plane
         // through the axis, a cone for a line in one), its seam turned away from the side.

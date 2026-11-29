@@ -4,8 +4,8 @@
 //! characteristic curves, where the velocity lies in the surface, and by the sharp edges between it
 //! and the rest.
 //!
-//! Not yet routed: nothing in `STRATEGIES` names it (lead's order for step W1), so each module is
-//! reachable only from its own tests until the strategy is wired in.
+//! Routed for slides only (`STRATEGIES`, after by-faces); the rest of it is reachable only from its own tests
+//! until each motion has an independent oracle.
 #![allow(dead_code)] // unrouted until the strategy lands (w-h6 W1)
 
 pub(crate) mod motion;

@@ -168,9 +168,10 @@ fn pins(
 }
 
 /// How far a face of `sb` through `pts` lies from `sa` at most, where it is to be moved onto it:
-/// within [`SNAP`] all over, or within [`SNAP_GRAZING`] where it crosses `sa` (lies on both sides)
-/// with the two surfaces' normals within [`tol::TANGENT`] of each other everywhere.
-fn snaps(sa: &Surface, sb: &Surface, pts: &[Point3]) -> Option<f64> {
+/// within [`SNAP`] all over, or, only for [`Reach::Grazing`], within [`SNAP_GRAZING`] where it
+/// crosses `sa` (lies on both sides) with the two surfaces' normals within [`tol::TANGENT`] of each
+/// other everywhere. (As springrep@f2ad60e's `snaps` holds the grazing snap back from the first try.)
+fn snaps(sa: &Surface, sb: &Surface, pts: &[Point3], how: Reach) -> Option<f64> {
     // Most faces tried lie far off at their first point: stop there, and follow the boundary
     // with each projection from the last rather than afresh.
     let mut track = Tracker::new(sa);
@@ -186,7 +187,10 @@ fn snaps(sa: &Surface, sb: &Surface, pts: &[Point3]) -> Option<f64> {
     if worst <= SNAP {
         return Some(worst);
     }
-    if worst > SNAP_GRAZING {
+    // Moving a face further than the snap across deletes whatever lies between the two: a plane
+    // crossing another at a millionth of a radian leaves a wedge 5e-6 high, which is 5 times the snap
+    // and many times the tolerance. That is for a boolean that failed without, not the first try.
+    if worst > SNAP_GRAZING || how == Reach::Exact {
         return None;
     }
     let crosses = d.iter().any(|&x| x > 0.5 * worst) && d.iter().any(|&x| x < -0.5 * worst);
@@ -386,7 +390,7 @@ pub(crate) fn snapped(a: &Brep, b: &Brep, how: Reach) -> Option<Brep> {
                 continue;
             }
             let pts = points.get_or_insert_with(|| boundary_points(b, fb));
-            if let Some(worst) = snaps(sa, sb, pts) {
+            if let Some(worst) = snaps(sa, sb, pts, how) {
                 // A spline face has no closed form to call it the same surface by; one within the
                 // tolerance all over already is (a symmetric part turned onto itself), and moves
                 // only with others, as a plane within it does.

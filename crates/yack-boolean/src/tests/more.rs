@@ -80,3 +80,17 @@ fn a_rod_lying_along_either_face_of_a_box_unites_with_it() {
         assert!((measure::volume(&u) - want).abs() < 1e-6, "z = {z}");
     }
 }
+
+// A cube [-5, 5] x [-5, 5] x [-10, 0] cut by the plane through the origin with normal (0, -1e-6, 1):
+// above it lies the wedge between the plane and the cube's top face, a triangle 5 deep and 5e-6
+// thick at its edge, 10 long. Closed forms: wedge = ½ · 5 · 5e-6 · 10 = 1.25e-4 mm³, the rest 1000 less that.
+#[test]
+fn a_wedge_a_millionth_steep_is_split_off_whole() {
+    let cube = block([-5.0, -5.0, -10.0], [5.0, 5.0, 0.0]);
+    let (front, back) = crate::split(&cube, Point3::ZERO, Vec3::new(0.0, -1e-6, 1.0)).unwrap();
+    let wedge = 0.5 * 5.0 * 5e-6 * 10.0;
+    let (vf, vb) = (measure::volume(&front), measure::volume(&back));
+    assert!((vf - wedge).abs() < 1e-9, "front {vf} against {wedge}; back {vb}");
+    assert!((vb - (1000.0 - wedge)).abs() < 1e-9, "back {vb} against {}", 1000.0 - wedge);
+    assert!(crate::check::check(&front).is_empty() && crate::check::check(&back).is_empty());
+}

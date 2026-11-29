@@ -487,9 +487,15 @@ fn leans(face: &PartFace, parts: &Parts, sweep: &Sweep) -> Result<Stand> {
         let n = face.surface.normal(uv.x, uv.y);
         if face.reversed { -n } else { n }
     };
-    // Each sample on the boundary, and the way the face's loop runs there.
+    // Each sample on the boundary, and the way the face's loop runs there. A seam the face uses
+    // both ways is no boundary: a step across it can leave the face where the face's real
+    // boundary runs close by (a split sphere's seam near its cut), so it gives no sample.
+    let uses = |e: usize| face.loops.iter().flatten().filter(|&&(x, _)| x == e).count();
     let mut samples = Vec::new();
     for &(e, reversed) in face.loops.iter().flatten() {
+        if uses(e) > 1 {
+            continue;
+        }
         let (curve, a, b) = parts.edges.get(e).ok_or_else(|| missing("edge"))?;
         let pa = *parts.points.get(*a).ok_or_else(|| missing("point"))?;
         let pb = *parts.points.get(*b).ok_or_else(|| missing("point"))?;
@@ -516,7 +522,9 @@ fn leans(face: &PartFace, parts: &Parts, sweep: &Sweep) -> Result<Stand> {
         let Some(inward) = outward(p).cross(travel).unit() else {
             continue;
         };
-        let q = p + inward * step;
+        // The point a step in, put back on the surface: both its normal and its velocity there.
+        let uv = face.surface.project(p + inward * step);
+        let q = face.surface.eval(uv.x, uv.y);
         let Some(v) = sweep.velocity(q).unit() else {
             continue;
         };
