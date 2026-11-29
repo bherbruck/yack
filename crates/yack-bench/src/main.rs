@@ -9,6 +9,7 @@
 //! yack-bench --digests [PREFIX]  (each case whose id starts with PREFIX: `<id> <digest hex>` or `<id> refused`)
 //! yack-bench --strategy CASE  (`<strategy> <built_by>` or `refused`)
 //! yack-bench --roundtrip [CASE]  (with `--features bakeoff`: the bridge round trip per case)
+//! yack-bench --history [PREFIX]  (each face of each case's solid: `<id> <face> <change> <origins>`, or `<id> refused`)
 //! yack-bench --pcurve-scan [CASE]  (with `--features bakeoff`: cadrs's dense p-curve scan of each case's held body)
 //! yack-bench --engine cadrs CASE OUT.stl [OUT.step]  (with `--features bakeoff`: one engine only; springrep, cadrs, native, nocadrs or both)
 //! yack-bench --engine native@swept CASE ...  (the engine for op `swept` only; every other op runs its whole ladder)
@@ -290,6 +291,24 @@ fn roundtrip(_: Option<&str>) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// `--history [PREFIX]`: every case whose id starts with PREFIX built, and each face of its solid on
+/// a line: `<id> <face> <change> <origins>` (the last op's History, for comparing two builds' origin
+/// identity), or `<id> refused`.
+fn history(prefix: Option<&str>) -> ExitCode {
+    for (id, build) in cases::CASES.iter().filter(|(id, _)| prefix.is_none_or(|p| id.starts_with(p))) {
+        match build() {
+            Err(_) => println!("{id} refused"),
+            Ok(solid) => {
+                let h = solid.history();
+                for f in solid.faces() {
+                    println!("{id} {f} {:?} {:?}", h.change(f), h.origins(f));
+                }
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// `--pcurve-scan [CASE]` (w-m17's measure-only scan): every case, or one, built and its cadrs-held
 /// body scanned by `yack::bakeoff::pcurve_scan`, a line each: `pcurve <case> refused`,
 /// `pcurve <case> springrep` (not held in cadrs form, so nothing to scan), or `pcurve <case> <line>`.
@@ -365,6 +384,9 @@ fn main() -> ExitCode {
     }
     // Every case built in order, one line each: its id and its solid's digest, or `refused`
     // (for `cargo xtask digest`, scores/digests/bench.txt). Nothing written, no pauses.
+    if args.get(1).map(String::as_str) == Some("--history") {
+        return history(args.get(2).map(String::as_str));
+    }
     if args.get(1).map(String::as_str) == Some("--pcurve-scan") {
         return pcurve_scan(args.get(2).map(String::as_str));
     }

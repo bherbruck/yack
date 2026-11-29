@@ -84,6 +84,35 @@ mod tests {
     }
 
     #[test]
+    fn the_lemon_revolves_exactly_with_its_centre_across_the_axis() {
+        // The arc of the circle about (−R, 0) of radius r on the axis's far side from its centre,
+        // between the apexes (0, ±h), h = √(r² − R²), closed along the axis: the lemon. With the
+        // half angle α = acos(R/r), Pappus over the circular segment (area r²α − R·h, centroid
+        // 2h³/(3·area) from the circle's centre) and over the arc (length 2rα, centroid h/α from it).
+        let (big_r, r) = (2.0_f64, 4.0_f64);
+        let h = (r * r - big_r * big_r).sqrt();
+        let alpha = (big_r / r).acos();
+        let meridian = Profile {
+            loops: vec![ProfileLoop {
+                segments: vec![
+                    NamedSegment::new(Segment::Arc { center: Vec2::new(-big_r, 0.0), radius: r, start: -alpha, sweep: 2.0 * alpha }, "skin"),
+                    NamedSegment::new(Segment::Line { a: Vec2::new(0.0, h), b: Vec2::new(0.0, -h) }, "axis"),
+                ],
+            }],
+        };
+        let f = Frame::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let plane = Frame::new(f.origin, -f.y, f.x).unwrap();
+        let s = revolve(&meridian, &plane, f.origin, f.z, TAU, "l").unwrap();
+        assert!(crate::check::check(&s).is_empty(), "{:?}", crate::check::check(&s));
+        let seg = r * r * alpha - big_r * h;
+        let v = 2.0 * PI * (2.0 * h.powi(3) / (3.0 * seg) - big_r) * seg;
+        let a = 4.0 * PI * r * (h - big_r * alpha);
+        let (mv, ma) = (crate::measure::volume(&s), crate::measure::area(&s));
+        assert!((mv - v).abs() <= 1e-9 * v, "volume {mv} against {v}");
+        assert!((ma - a).abs() <= 1e-9 * a, "area {ma} against {a}");
+    }
+
+    #[test]
     fn horn_rings_and_spheres_are_not_spindles() {
         let f = Frame::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
         assert!(matches!(spindle_torus(&f, 5.0, 5.0, "t"), Err(Error::Unsupported(_))));

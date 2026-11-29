@@ -573,14 +573,14 @@ pub fn loft_through(frame: &Frame, sections: &[(f64, Profile)]) -> Result<Solid>
 pub fn loft_guided(sections: &[(Frame, Profile)], guides: &[Spline3]) -> Result<Solid> {
     let op = "loft_guided";
     let cadrs = || engine_cadrs::loft_guided(op, sections, guides);
-    // yack-edit's guided loft after cadrs, as "native" until a bake-off orders it; its faces are
+    // yack-edit's guided loft first (bake-off doc/donors.md), then cadrs; its faces are
     // `start`, `end` and `side_<k>` (the first section's k-th edge)
     let native = || {
         let feature = engine::feature();
         let sections = sections.iter().map(|(f, p)| Ok((engine::frame(f), engine::profile(op, p, None)?))).collect::<Result<Vec<_>>>()?;
         engine::invalid_declines(op, engine::made(&feature, op, yack_edit::guided_loft::loft_guided(&sections, &rails(guides), &feature)))
     };
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &cadrs }]))
 }
 
 /// Splines as yack-edit's rails: each one's degree, knots and control points, unplaced.
@@ -859,13 +859,13 @@ pub fn loft_to_point(frame: &Frame, profile: &Profile, apex: impl Into<Point3>, 
     let op = "loft_to_point";
     let apex: Point3 = apex.into();
     let cadrs = || engine_cadrs::loft_to_point(op, frame, profile, apex.to_array(), guides);
-    // yack-edit's guided loft to a point after cadrs, as "native" until a bake-off orders it
+    // yack-edit's guided loft to a point first (bake-off doc/donors.md), then cadrs
     let native = || {
         let feature = engine::feature();
         let made = yack_edit::guided_loft::loft_to_point(&engine::frame(frame), &engine::profile(op, profile, None)?, engine::p3(apex), &rails(guides), &feature);
         engine::invalid_declines(op, engine::made(&feature, op, made))
     };
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &cadrs }]))
 }
 
 impl Spline3 {
@@ -892,8 +892,8 @@ impl Spline3 {
     ) -> Result<Spline3> {
         let op = "Spline3::conical_helix";
         let (o, a, x) = (axis_point.into().to_array(), axis.into().to_array(), x.into().to_array());
-        // cadrs's fit, then yack-build's (a clamped quintic within half the linear tolerance), as
-        // "native" until a bake-off orders it
+        // yack-build's fit first (a clamped quintic within half the linear tolerance; bake-off
+        // doc/donors.md), then cadrs's
         let cadrs = || {
             let (knots, ctrl) = engine_cadrs::conical_helix(op, o, a, x, r0, r1, height, start.radians(), turns)?;
             Spline3::new(5, knots, ctrl.into_iter().map(Point3::from).collect())
@@ -903,6 +903,6 @@ impl Spline3 {
                 .map_err(|e| engine::error(op, e))?;
             Spline3::new(5, fit.knots, fit.ctrl.into_iter().map(engine::point).collect())
         };
-        ladder::first(op, &[("cadrs", &cadrs), ("native", &native)])
+        ladder::first(op, &[("native", &native), ("cadrs", &cadrs)])
     }
 }

@@ -47,6 +47,7 @@ mod enclosed;
 mod offset_in;
 mod grow_turned;
 mod erode_band;
+mod holes;
 mod rounded_shell;
 mod special_cavities;
 mod corner_chamfer;
@@ -394,10 +395,18 @@ pub fn delete_faces(s: &Brep, faces: &[FaceId]) -> Result<Brep> {
     }
     let mut out = s.clone();
     for run in &runs {
-        out = match gap_fill(s, run)? {
-            Gap::Fill(block) => boolean::union(&out, &block)?,
-            Gap::Cut(block) => boolean::difference(&out, &block)?,
+        // A fill adds material and a cut takes it away: a result that goes the other way is a gap closed wrongly (a one-torus
+        // round of a rimmed box lost 3.2 of volume), refused instead.
+        let before = measure::volume(&out);
+        let (next, adds) = match gap_fill(s, run)? {
+            Gap::Fill(block) => (boolean::union(&out, &block)?, true),
+            Gap::Cut(block) => (boolean::difference(&out, &block)?, false),
         };
+        let change = measure::volume(&next) - before;
+        if (adds && change < -1e-6 * before.abs()) || (!adds && change > 1e-6 * before.abs()) { // tol: relative volume
+            return Err(Error::Unsupported("a gap left by deleted faces was closed the wrong way (the volume went the other way)".into()));
+        }
+        out = next;
     }
     // The healed faces and the neighbours they were healed from lie on one surface: one face each.
     let snapped = snap_same_surfaces(&out).unwrap_or_else(|| out.clone());

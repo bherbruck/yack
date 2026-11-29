@@ -77,7 +77,7 @@ pub fn grow_turned(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
 /// The points within `d` of the boundary of `s`, a solid turned about one axis: a two-sided slab
 /// over each face, a tube about each rail and a ball at each point on the axis, their union. The
 /// boundary lies strictly inside it, so taking it from the solid meets no face of the solid.
-pub(crate) fn turned_band(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
+pub(crate) fn turned_band(s: &Brep, skip: &[FaceId], d: f64, feature: &str, naming: Naming) -> Result<Brep> {
     let no = |why: &str| Error::Unsupported(format!("a turned solid's boundary band: {why}"));
     let (o, k) = axis(s).ok_or_else(|| no("no single axis the faces turn about"))?;
     let at = |p: Point3| {
@@ -86,12 +86,15 @@ pub(crate) fn turned_band(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
         Vec2::new((q - k * z).norm(), z)
     };
     let mut pieces: Vec<Brep> = Vec::new();
-    for f in s.face_ids() {
+    for f in s.face_ids().filter(|f| !skip.contains(f)) {
         let region = slab(s, f, (d, d), (o, k), &at).ok_or_else(|| no("a face it cannot sweep"))?;
-        pieces.push(named_all(turn(&region, (o, k), "band", feature)?, s.face(f).names.clone()));
+        pieces.push(named_all(turn(&region, (o, k), "band", feature)?, naming.of_slab(s, f, feature)));
     }
     for e in s.edge_ids() {
         let x = s.edge(e);
+        if only_on(s, e, skip) {
+            continue;
+        }
         match &x.curve {
             None => {
                 let tip = s.vertex(x.start).point;
@@ -112,6 +115,36 @@ pub(crate) fn turned_band(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     }
     let refs: Vec<&Brep> = pieces.iter().collect();
     boolean::union_all(&refs)
+}
+
+/// How a band names its slabs: for the faces they sweep (an erosion's or a growth's faces are
+/// those faces moved), or as `<feature>.inner_f<k>`, the k-th face's inside (a shell's wall).
+/// Tubes and balls are `<feature>.round_e<k>` and `<feature>.corner_v<k>` either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Naming {
+    Source,
+    Inner,
+}
+
+impl Naming {
+    /// The names of face `f`'s slab.
+    pub(crate) fn of_slab(self, s: &Brep, f: FaceId, feature: &str) -> std::collections::BTreeSet<crate::topo::FaceName> {
+        match self {
+            Naming::Source => s.face(f).names.clone(),
+            Naming::Inner => [crate::topo::FaceName::new(feature, format!("inner_f{}", f.index()))].into(),
+        }
+    }
+}
+
+/// Whether every face edge `e` of `s` lies on is one of `skip`: a band over the other faces needs
+/// no tube about it (nor a ball at a vertex of such edges alone).
+pub(crate) fn only_on(s: &Brep, e: crate::topo::EdgeId, skip: &[FaceId]) -> bool {
+    !skip.is_empty() && s.edge_uses(e).iter().all(|&c| skip.contains(&s.coedge_face(c)))
+}
+
+/// Whether `s` turns about one axis (see [`turned_band`]).
+pub(crate) fn turned(s: &Brep) -> bool {
+    axis(s).is_some()
 }
 
 /// `piece` with every face named `names`: a band's piece carries what swept it.

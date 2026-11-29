@@ -818,6 +818,55 @@ mod tests {
         assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
     }
 
+    /// A box [o, o + size] grown by `d`, exactly: its three stretched slabs, a cylinder along each
+    /// of its twelve edges and a ball at each of its eight corners, their union (the reference the
+    /// conformance generator builds).
+    fn grown_box(o: [f64; 3], size: [f64; 3], d: f64) -> Brep {
+        let v = |x: f64, y: f64, z: f64| crate::math::Vec3::new(x, y, z);
+        let (a, b, c) = (size[0], size[1], size[2]);
+        let at = |x: f64, y: f64, z: f64| Frame::WORLD.translated(v(o[0] + x, o[1] + y, o[2] + z));
+        let mut parts = vec![
+            crate::primitive::block(&at(-d, 0.0, 0.0), v(a + 2.0 * d, b, c), "g").unwrap(),
+            crate::primitive::block(&at(0.0, -d, 0.0), v(a, b + 2.0 * d, c), "g").unwrap(),
+            crate::primitive::block(&at(0.0, 0.0, -d), v(a, b, c + 2.0 * d), "g").unwrap(),
+        ];
+        for (y, z) in [(0.0, 0.0), (b, 0.0), (0.0, c), (b, c)] {
+            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0], o[1] + y, o[2] + z), crate::math::Vec3::X).unwrap(), d, a, "g").unwrap());
+        }
+        for (x, z) in [(0.0, 0.0), (a, 0.0), (0.0, c), (a, c)] {
+            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0] + x, o[1], o[2] + z), crate::math::Vec3::Y).unwrap(), d, b, "g").unwrap());
+        }
+        for (x, y) in [(0.0, 0.0), (a, 0.0), (0.0, b), (a, b)] {
+            parts.push(crate::primitive::cylinder(&Frame::from_axis(v(o[0] + x, o[1] + y, o[2]), crate::math::Vec3::Z).unwrap(), d, c, "g").unwrap());
+        }
+        for x in [0.0, a] {
+            for y in [0.0, b] {
+                for z in [0.0, c] {
+                    parts.push(crate::primitive::sphere(&at(x, y, z), d, "g").unwrap());
+                }
+            }
+        }
+        let refs: Vec<&Brep> = parts.iter().collect();
+        crate::boolean::union_all(&refs).unwrap()
+    }
+
+    #[test]
+    fn an_l_prism_grown_past_its_arms_is_its_arm_boxes_grown() {
+        // Conformance offset-l-prisms seed 6 (f895aed8f528dcce): an L prism grown by d, past half
+        // its arms' widths. The growth of a union is the union of the growths, so the reference is
+        // the L's two arm boxes each grown exactly (slabs, edge cylinders, corner balls). Through
+        // glue::offset (the facade's route) the band builds it; the faces' moves and their mitred
+        // rounds kept a wrong patch at the reflex corner (−3.76e-3 mm³, +0.236 mm²).
+        let (w, t, h, z, d) = (5.570341544402837, 3.333126245467356, 5.221303402488591, 5.127732727355324, 1.9085504644368492);
+        let l = prism(&[[0.0, 0.0], [w, 0.0], [w, t], [t, t], [t, h], [0.0, h]], z);
+        let grown = crate::glue::offset(&l, d).unwrap();
+        let reference = crate::boolean::union(&grown_box([0.0, 0.0, 0.0], [w, t, z], d), &grown_box([0.0, 0.0, 0.0], [t, h, z], d)).unwrap();
+        close(measure::volume(&grown), measure::volume(&reference));
+        close(measure::area(&grown), measure::area(&reference));
+        assert!(crate::check::check(&grown).is_empty());
+        assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
+    }
+
     #[test]
     fn an_inward_offset_that_eats_a_rod_declines() {
         // A rod of radius 1, 10 long: offset −0.5 is the rod of radius 0.5, 9 long; offset −1.5

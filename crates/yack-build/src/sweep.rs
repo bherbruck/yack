@@ -372,15 +372,25 @@ fn classify(axis: &Axis, s: &PlacedSegment) -> Sweep {
             let x = c.frame.x;
             let phi0 = x.dot(a).atan2(x.dot(e_rho));
             let sign = if c.frame.z.dot(axis.frame.y) > 0.0 { -1.0 } else { 1.0 };
-            let mid = phi0 + sign * 0.5 * (s.range.0 + s.range.1);
-            let phi0 = phi0 - (mid / TAU).round() * TAU;
             let frame = axis.at_height(h);
+            // A circle whose centre lies across the axis from the profile (a lemon's arc): its
+            // torus about the frame turned a half turn, where the profile's meridian is u = 0 and
+            // the torus point at v lies on the profile's side when major + minor·cos v < 0. The
+            // circle's point at angle θ from e_rho is then the torus's at v = π − θ.
+            let across = rho > tol::LINEAR && (c.frame.origin - axis.origin).dot(e_rho) < 0.0;
+            let (frame, v0, dv) = if across {
+                (Frame { x: -frame.x, y: -frame.y, ..frame }, std::f64::consts::PI - phi0, -sign)
+            } else {
+                (frame, phi0, sign)
+            };
+            let mid = v0 + dv * 0.5 * (s.range.0 + s.range.1);
+            let v0 = v0 - (mid / TAU).round() * TAU;
             let surface = if rho <= tol::LINEAR {
                 Surface::Sphere(Sphere { frame, radius: c.radius })
             } else {
                 Surface::Torus(Torus { frame, major: rho, minor: c.radius })
             };
-            Sweep::Curved { surface, v0: phi0, dv: sign }
+            Sweep::Curved { surface, v0, dv }
         }
         other => Sweep::Curved {
             surface: Surface::Revolution(Box::new(Revolution {

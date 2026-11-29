@@ -183,11 +183,37 @@ fn inside(inputs: &[&Brep], result: &Brep, r: FaceId, cands: &[(u8, FaceId)]) ->
         (o.min.x - e <= held.min.x && o.min.y - e <= held.min.y && o.min.z - e <= held.min.z)
             && (held.max.x <= o.max.x + e && held.max.y <= o.max.y + e && held.max.z <= o.max.z + e)
     };
-    cands
+    let held_by: Vec<((u8, FaceId), Aabb)> = cands
         .iter()
         .copied()
-        .filter(|&(k, f)| inputs.get(usize::from(k)).filter(|b| face(b, f).is_some()).is_some_and(|b| holds(&crate::bbox::face_bbox(b, f))))
-        .collect()
+        .filter_map(|(k, f)| inputs.get(usize::from(k)).filter(|b| face(b, f).is_some()).map(|b| ((k, f), crate::bbox::face_bbox(b, f))))
+        .filter(|(_, o)| holds(o))
+        .collect();
+    // pieces of one face split before (each carrying its names): when their boxes nest strictly,
+    // the innermost is the one the result face continues (an island's top inside the rest of the
+    // top); otherwise no guess, since a wrong origin is worse than none
+    let boxes: Vec<Aabb> = held_by.iter().map(|(_, b)| *b).collect();
+    if held_by.len() > 1 {
+        return innermost(&boxes).and_then(|i| held_by.get(i)).map(|(c, _)| vec![*c]).unwrap_or_default();
+    }
+    held_by.into_iter().map(|(c, _)| c).collect()
+}
+
+/// The one box of `boxes` that every other contains strictly (by more than the linear tolerance
+/// on some side, so two equal boxes never nest), if exactly one does and the rest nest around it.
+fn innermost(boxes: &[Aabb]) -> Option<usize> {
+    let e = crate::tol::LINEAR;
+    let within = |a: &Aabb, o: &Aabb| {
+        (o.min.x - e <= a.min.x && o.min.y - e <= a.min.y && o.min.z - e <= a.min.z)
+            && (a.max.x <= o.max.x + e && a.max.y <= o.max.y + e && a.max.z <= o.max.z + e)
+    };
+    let strictly = |a: &Aabb, o: &Aabb| within(a, o) && !within(o, a);
+    let inner: Vec<usize> =
+        (0..boxes.len()).filter(|&i| boxes.iter().enumerate().all(|(j, o)| j == i || boxes.get(i).is_some_and(|a| strictly(a, o)))).collect();
+    match inner.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
 }
 
 /// Each operand with its index, up to `u8::MAX` operands.
@@ -362,6 +388,25 @@ pub fn identity(b: &Brep) -> History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bx(min: [f64; 3], max: [f64; 3]) -> Aabb {
+        Aabb { min: crate::math::Point3::new(min[0], min[1], min[2]), max: crate::math::Point3::new(max[0], max[1], max[2]) }
+    }
+
+    #[test]
+    fn a_split_piece_inside_the_rest_is_the_one_continued() {
+        // an island's top (a disc's box) inside the rest of the plate's top
+        let boxes = [bx([0.0, 0.0, 0.0], [160.0, 110.0, 0.0]), bx([40.0, 35.0, 0.0], [80.0, 75.0, 0.0])];
+        assert_eq!(innermost(&boxes), Some(1));
+    }
+
+    #[test]
+    fn overlapping_or_equal_split_pieces_give_no_guess() {
+        // two pieces side by side whose boxes overlap but neither holds the other
+        assert_eq!(innermost(&[bx([0.0, 0.0, 0.0], [60.0, 10.0, 0.0]), bx([40.0, 0.0, 0.0], [100.0, 10.0, 0.0])]), None);
+        // two pieces with the same box (halves of a face cut along a diagonal)
+        assert_eq!(innermost(&[bx([0.0, 0.0, 0.0], [10.0, 10.0, 0.0]), bx([0.0, 0.0, 0.0], [10.0, 10.0, 0.0])]), None);
+    }
     use crate::geom::{Plane, Surface};
     use crate::math::{Frame, Vec3};
     use crate::LoopId;

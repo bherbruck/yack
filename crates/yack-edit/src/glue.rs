@@ -30,6 +30,12 @@ pub fn offset(b: &Brep, distance: f64) -> Result<Brep> {
     if distance > 0.0 && closes_exactly(sharp.as_ref().map_or(b, |(s, _)| s), distance) {
         return Err(Error::Unsupported("an offset that closes a hole exactly (its faces meet at its axis)".into()));
     }
+    // A solid of plane faces with a concave edge is grown by its band, exactly: the faces' moves
+    // and their mitred rounds go wrong at a reflex corner grown far (an L's inner corner grown past
+    // its arms' half widths kept a wrong patch and lost 3.8e-3 mm³).
+    if distance > 0.0 && plane_faced(b) && b.edge_ids().any(|e| crate::topo::local::convexity(b, e) == Some(false)) {
+        return crate::erode_band::grow(b, distance, "offset");
+    }
     // Where the faces' own moves cannot follow a growth (a groove closing while its rims still
     // round), a turned solid is grown as the union of what its faces, edges and tips sweep; the
     // move's own refusal stands if that declines too. A refusal of the input is never rescued.
@@ -42,6 +48,12 @@ pub fn offset(b: &Brep, distance: f64) -> Result<Brep> {
         }
         r => r,
     }
+}
+
+/// Whether every face of `b` is a plane and every edge a line: a solid its band grows exactly.
+fn plane_faced(b: &Brep) -> bool {
+    use crate::geom::{Curve, Surface};
+    b.face_ids().all(|f| matches!(b.face(f).surface, Surface::Plane(_))) && b.edge_ids().all(|e| matches!(b.edge(e).curve, Some(Curve::Line(_))))
 }
 
 /// Whether `b` has a hole of radius `distance`: a concave cylinder, sphere or torus tube.
@@ -62,7 +74,15 @@ fn closes_exactly(b: &Brep, distance: f64) -> bool {
 /// Offsets each of `faces` by the same `distance`.
 fn offset_faces(b: &Brep, faces: &[FaceId], distance: f64) -> Result<Brep> {
     let by: BTreeMap<FaceId, f64> = faces.iter().map(|&f| (f, distance)).collect();
-    crate::offset_faces(b, &by)
+    // Through-holes widened into one another the faces' moves cannot follow; re-drilling builds
+    // them, where it applies. The moves' own refusal stands otherwise; an input refusal never moves.
+    match crate::offset_faces(b, &by) {
+        Err(e @ (Error::Unsupported(_) | Error::InvalidResult(_) | Error::Numerical(_))) => match crate::holes::redrilled(b, &by) {
+            Some(Ok(out)) => Ok(out),
+            _ => Err(e),
+        },
+        r => r,
+    }
 }
 
 /// Removes `faces`, healing from their neighbours.

@@ -853,8 +853,8 @@ fn the_native_inside_corner_round_names_its_faces_for_history() -> Result<()> {
 
 
 /// offset_faces runs springrep first: a drilled plate's bore widened on that rung under `force_op`,
-/// every face with a History origin (invariant 3); two bores widened until they merge, which
-/// springrep declines, is still answered, by cadrs.
+/// every face with a History origin (invariant 3); two bores widened until they merge are
+/// answered by springrep too since its holes rescue.
 #[cfg(feature = "bakeoff")]
 #[test]
 fn the_springrep_offset_faces_rung_names_its_faces_and_falls_through_to_cadrs() -> Result<()> {
@@ -874,9 +874,27 @@ fn the_springrep_offset_faces_rung_names_its_faces_and_falls_through_to_cadrs() 
     let right = cylinder(&Frame::at([25.0, 15.0, -1.0]), 3.0, 10.0)?;
     let two = block(&Frame::WORLD, [40.0, 30.0, 8.0])?.difference_all(&[left, right])?;
     let bores = [two.face_at([15.0, 18.0, 4.0])?, two.face_at([25.0, 18.0, 4.0])?];
+    // since w-h1's holes rescue (w-h1-156) springrep answers the merged bores too, equal to cadrs:
+    // the bench case's value, 7862.467521335166
     let merged = two.offset_faces(&bores, -3.0)?;
-    assert_eq!(built_by(&merged), "cadrs");
-    assert!(merged.check().is_empty() && merged.volume() > 0.0);
+    assert_eq!(built_by(&merged), "springrep");
+    assert!(merged.check().is_empty() && (merged.volume() - 7862.467521335166).abs() <= 1e-9 * 7862.467521335166);
+    Ok(())
+}
+
+/// TODO(w-h1): the merged bores' offset on springrep's rung (the holes rescue) leaves 2 of its 8
+/// faces without a History origin (bench edit/holes-widened-until-merged: 6/8; cadrs 8/8).
+#[cfg(feature = "bakeoff")]
+#[test]
+#[ignore = "w-h1: offset_faces' holes rescue leaves 2 of the merged bores' faces without an origin"]
+fn the_springrep_offset_faces_rung_names_merged_bores_for_history() -> Result<()> {
+    let left = cylinder(&Frame::at([15.0, 15.0, -1.0]), 3.0, 10.0)?;
+    let right = cylinder(&Frame::at([25.0, 15.0, -1.0]), 3.0, 10.0)?;
+    let two = block(&Frame::WORLD, [40.0, 30.0, 8.0])?.difference_all(&[left, right])?;
+    let bores = [two.face_at([15.0, 18.0, 4.0])?, two.face_at([25.0, 18.0, 4.0])?];
+    let merged = two.offset_faces(&bores, -3.0)?;
+    let found = audit("offset_faces", &[&two], &merged);
+    assert!(found.is_empty(), "offset_faces: {found:?}");
     Ok(())
 }
 

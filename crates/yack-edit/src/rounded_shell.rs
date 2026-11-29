@@ -126,6 +126,14 @@ pub fn shell_rounded(s: &Brep, open: &[FaceId], thickness: f64, feature: &str) -
         let hit: BTreeSet<FaceId> = found.values().copied().collect();
         let kept: BTreeSet<FaceId> = base.face_ids().filter(|f| !closing.contains(f)).collect();
         if closing.is_empty() || found.len() != moved.face_ids().count() || hit.len() != found.len() || hit != kept {
+            // Moved walls that cross (a neck thinner than twice the wall): the wall is still every
+            // point of `s` within the thickness of its faces other than the open ones, which for a
+            // solid of plane faces is `s` ∩ the band over those faces.
+            if of.iter().all(|(a, b)| a == b)
+                && let Some(wall) = wall_by_band(s, &open, thickness, feature)
+            {
+                return wall;
+            }
             return Err(Error::Unsupported(
                 "a rounded shell whose moved walls cross or vanish (the cavity's rounds are not the moved solid's)".into(),
             ));
@@ -263,6 +271,31 @@ fn bores_through_walls(s: &Brep, open: &[FaceId], t: f64, feature: &str) -> Opti
             cavity.set_face_names(f, names);
         }
         boolean::difference(s, &cavity)
+    })())
+}
+
+/// The wall as every point of `s` within `t` of its faces other than `open`: `s` ∩ the band of
+/// slabs over those faces, tubes about their edges and balls at their corners (see
+/// [`crate::erode_band::band`]). Exact for that definition wherever the band is built (plane faces
+/// and straight edges, or a solid turned about an axis), however the moved walls cross. The band's
+/// faces are the cavity's: `<feature>.inner` beside the band's own `inner_f<k>`, `round_e<k>` and
+/// `corner_v<k>`. `None` where the band is not built.
+fn wall_by_band(s: &Brep, open: &[FaceId], t: f64, feature: &str) -> Option<Result<Brep>> {
+    let band = crate::erode_band::band(s, open, t, feature, crate::grow_turned::Naming::Inner)?;
+    Some((|| {
+        let mut out = boolean::intersection(s, &band?)?;
+        let inner = FaceName::new(feature, FaceName::INNER);
+        for f in out.face_ids().collect::<Vec<_>>() {
+            let from_band = out.face(f).names.iter().any(|n| {
+                n.feature == feature && ["inner_f", "round_e", "corner_v"].iter().any(|p| n.face.starts_with(p))
+            });
+            if from_band {
+                let mut names = out.face(f).names.clone();
+                names.insert(inner.clone());
+                out.set_face_names(f, names);
+            }
+        }
+        Ok(out)
     })())
 }
 
@@ -486,16 +519,42 @@ mod tests {
     }
 
     #[test]
-    fn a_rounded_shell_declines_where_its_walls_cross() {
-        // bench shell/dumbbell-neck-filled: the neck is 2 wide, the wall 1.5, so the neck's moved
-        // walls cross. The erosion bulges round the neck's corners, which the moved solid lacks:
-        // built, it would be the sharp 807 against the true 780 + 9√5/2 + (81/4)·asin(2/3).
+    fn a_neck_thinner_than_two_walls_fills_and_parts_the_cavity() {
+        // The dumbbell plate: two 10 × 10 squares joined by a neck 4 long and 2 wide, 6 high, open at
+        // its top, walls 1.5 thick: every point within 1.5 of a face other than the top is wall. The
+        // neck (2 < 3) is all wall, and each square's pocket is the square moved in by 1.5 with a
+        // bulge at the neck's mouth, bounded by the arcs of radius 1.5 about the mouth's corners
+        // (10, 4) and (10, 6), from z = 1.5 up. The left pocket's area by Green's theorem,
+        // ½∮(x dy − y dx): a segment adds ½(x₀y₁ − x₁y₀), an arc about c of radius r from angle a₀ to
+        // a₁ adds ½(r·cx·(sin a₁ − sin a₀) − r·cy·(cos a₁ − cos a₀) + r²(a₁ − a₀)). The right
+        // pocket is its mirror image. V = 6·|outline| − 4.5·2·|pocket|.
         let outline = [
             [0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [14.0, 4.0], [14.0, 0.0], [24.0, 0.0],
             [24.0, 10.0], [14.0, 10.0], [14.0, 6.0], [10.0, 6.0], [10.0, 10.0], [0.0, 10.0],
         ];
         let plate = prism(&outline, 6.0);
-        assert!(matches!(shell_rounded(&plate, &[top(&plate, 6.0)], 1.5, "s"), Err(Error::Unsupported(_))));
+        let out = shell_rounded(&plate, &[top(&plate, 6.0)], 1.5, "s").unwrap();
+        let seg = |a: [f64; 2], b: [f64; 2]| 0.5 * (a[0] * b[1] - b[0] * a[1]);
+        let arc = |c: [f64; 2], r: f64, a0: f64, a1: f64| {
+            0.5 * (r * c[0] * (a1.sin() - a0.sin()) - r * c[1] * (a1.cos() - a0.cos()) + r * r * (a1 - a0))
+        };
+        let shoelace: f64 = outline.iter().zip(outline.iter().cycle().skip(1)).map(|(&a, &b)| seg(a, b)).sum();
+        let turn = (2.0f64 / 3.0).asin();
+        let meet = [10.0 - 5f64.sqrt() / 2.0, 5.0];
+        let pocket = seg([1.5, 1.5], [8.5, 1.5])
+            + seg([8.5, 1.5], [8.5, 4.0])
+            + arc([10.0, 4.0], 1.5, PI, PI - turn)
+            + arc([10.0, 6.0], 1.5, PI + turn, PI)
+            + seg([8.5, 6.0], [8.5, 8.5])
+            + seg([8.5, 8.5], [1.5, 8.5])
+            + seg([1.5, 8.5], [1.5, 1.5]);
+        // The arcs meet where the test says they do.
+        assert!((10.0 + 1.5 * (PI - turn).cos() - meet[0]).abs() < 1e-12);
+        close(measure::volume(&out), 6.0 * shoelace - 4.5 * 2.0 * pocket);
+        assert!(crate::check::check(&out).is_empty());
+        assert!(out.face_ids().all(|f| !out.face(f).names.is_empty()));
+        let inner = FaceName::new("s", FaceName::INNER);
+        assert!(out.face_ids().any(|f| out.face(f).names.contains(&inner)));
     }
 
     #[test]
