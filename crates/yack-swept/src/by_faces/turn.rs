@@ -55,10 +55,13 @@ pub(super) fn stand(face: &PartFace, origin: Point3, axis: Vec3) -> Result<Stand
         Surface::Cylinder(c) if parallel(c.frame.z) => Ok(contact(c.frame.origin)),
         Surface::Cone(c) if parallel(c.frame.z) && on_axis(c.frame.origin) => Ok(Stand::Along),
         Surface::Torus(t) if parallel(t.frame.z) && on_axis(t.frame.origin) => Ok(Stand::Along),
-        other => Err(Error::Unsupported(format!(
-            "by faces: a {} face a turn crosses is not built yet",
-            other.kind()
-        ))),
+        // A cone, torus or cylinder off the axis whose contacts are planes (w-h5's contact.rs).
+        other => super::contact::stand_off_axis(face, origin, axis).unwrap_or_else(|| {
+            Err(Error::Unsupported(format!(
+                "by faces: a {} face a turn crosses is not built yet",
+                other.kind()
+            )))
+        }),
     }
 }
 
@@ -101,6 +104,10 @@ pub(super) fn side(
         }
         Curve::Line(l) if l.dir.dot(axis).abs() <= yack_tol::ANGULAR => {
             Surface::Plane(Plane { frame: Frame::new(mid, out, l.dir)? })
+        }
+        // A circle in a plane square to the axis turns within that plane: a piece of it.
+        Curve::Circle(c) if c.frame.z.cross(axis).norm() <= yack_tol::ANGULAR => {
+            Surface::Plane(Plane { frame: Frame::new(mid, out, c.frame.x)? })
         }
         // Anything else as a whole turn sweeps it (a torus or sphere for a circle in a plane
         // through the axis, a cone for a line in one), its seam turned away from the side.
@@ -162,6 +169,11 @@ fn whole_side(
             } else {
                 revolution()
             }
+        }
+        // A circle in a plane square to the axis (off it: one about it runs along its turn)
+        // sweeps an annulus of that plane, as a straight piece square to the axis does.
+        Curve::Circle(c) if c.frame.z.cross(axis).norm() <= yack_tol::ANGULAR => {
+            Surface::Plane(Plane { frame: Frame::new(mid, c.frame.z, radial(mid))? })
         }
         Curve::Circle(c) => {
             let n = c.frame.z;

@@ -27,7 +27,7 @@ use crate::{
 
 /// An edge piece's geometry, by piece id.
 #[derive(Clone, Debug)]
-pub(crate) struct PieceGeom {
+pub struct PieceGeom {
     pub curve: Option<Rc<Curve>>,
     pub range: (f64, f64),
     pub v0: usize,
@@ -38,7 +38,7 @@ pub(crate) struct PieceGeom {
 
 /// A face of the result, before it is placed in an arena.
 #[derive(Clone, Debug)]
-pub(crate) struct OutFace {
+pub struct OutFace {
     pub surface: Surface,
     pub reversed: bool,
     pub names: BTreeSet<FaceName>,
@@ -682,11 +682,27 @@ fn build(
     Ok((b, sides, coedge_of))
 }
 
+/// The solid one closed sheet of `faces` bounds, each face kept as it is: neighbours on one
+/// surface stay apart, as a face cut along a curve another operation needs as an edge. Nothing is
+/// paired, merged or sorted into sheets: the caller supplies one closed sheet whose pieces are each
+/// used by two faces running opposite ways, and the result must pass the validity checker.
+/// (Idea from springrep@f2ad60e's `assemble_as_cut`, MIT OR Apache-2.0; written afresh.)
+pub fn assemble_as_cut(faces: Vec<OutFace>, pool: &[Point3], vtol: &[f64], pieces: &[PieceGeom]) -> Result<Brep> {
+    let plan: Vec<SolidPlan> = vec![(vec![(0..faces.len()).collect()], 1)];
+    let (b, _, _) = build(&faces, &plan, pool, vtol, pieces, true)?;
+    let issues = check::check(&b);
+    if issues.is_empty() {
+        Ok(b)
+    } else {
+        Err(Error::InvalidResult(issues.into_iter().map(|i| i.to_string()).collect()))
+    }
+}
+
 /// The average thickness below which a separate sheet of a result holds no material.
 const THIN: f64 = 10.0 * tol::LINEAR;
 
 /// The result solid from its faces. `vtol` is each pool vertex's local tolerance.
-pub(crate) fn assemble(
+pub fn assemble(
     faces: Vec<OutFace>,
     pool: &[Point3],
     vtol: &[f64],

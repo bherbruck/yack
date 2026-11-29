@@ -86,6 +86,22 @@ impl Solid {
         }
     }
 
+    /// [`difference_unrecorded`](Solid::difference_unrecorded) from yack-boolean alone (no cadrs
+    /// rung): for rungs that must not contain cadrs.
+    fn difference_native(&self, tool: &Solid) -> Result<Solid> {
+        match (self.is_empty(), tool.is_empty()) {
+            (true, _) => Ok(Solid::empty()),
+            (_, true) => Ok(self.clone()),
+            _ => ladder::ladder(
+                "difference",
+                &[ladder::Rung {
+                    name: "springrep",
+                    run: &|| engine::solid("difference", sr::difference(self.need("difference")?, tool.need("difference")?)),
+                }],
+            ),
+        }
+    }
+
     /// The union of all `solids` (empty for none).
     ///
     /// ```
@@ -171,8 +187,21 @@ impl Solid {
                 op,
                 &[
                     ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
-                    // swept is cadrs-only, so the fallback needs cadrs too
-                    ladder::Rung { name: "cadrs", run: &|| self.difference_unrecorded(&tool.swept_unrecorded(motion)?) },
+                    // native: the tool swept by yack-swept alone and taken away by yack's boolean;
+                    // nothing from cadrs
+                    ladder::Rung {
+                        name: "native",
+                        run: &|| {
+                            // the faces the tool's sweep makes are this op's new faces: its feature
+                            // goes on the answer, so the History names their sweep's origins
+                            let swept = tool.swept_native(motion)?;
+                            let cut = self.difference_native(&swept)?;
+                            Ok(match swept.feature_name() {
+                                Some(f) => cut.with_feature(f),
+                                None => cut,
+                            })
+                        },
+                    },
                 ],
             )
         })

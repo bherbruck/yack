@@ -1,13 +1,13 @@
-// yack: a solid sewn from patches: Bézier patches on their own surfaces and flat fills of closed chains of curves, joined where their edges coincide.
+// yack: a solid sewn from patches: Bézier and B-spline (also rational) patches on their own surfaces and flat fills of closed chains of curves, joined where their edges coincide.
 //! [`sewn`]: one face per patch, welded along the edges two patches share exactly (the same
-//! control points, either way round), a side whose points all coincide being a pole of its patch
+//! degree, knots, control points and weights, either way round), a side whose points all coincide being a pole of its patch
 //! rather than an edge. The faces must close into one shell; the solid is then turned to point out.
 //! Face `k` is `patch_<k>`.
 
 use crate::{
     Error, Result, check,
     build::{PartFace, Parts, solid_of},
-    geom::{BSpline, Curve, NurbsSurface, Plane, Surface},
+    geom::{BSpline, Curve, NurbsCurve, NurbsSurface, Plane, Surface},
     math::{Frame, Point3, Vec3},
     tol,
     topo::{Brep, FaceName},
@@ -18,6 +18,9 @@ use crate::{
 pub enum Patch {
     /// A Bézier patch on the control net `ctrl`: rows along u, degree rows − 1 by columns − 1.
     Bezier { ctrl: Vec<Vec<Point3>> },
+    /// A B-spline patch, rational with `weights`: degrees and knot vectors in u and v, and the
+    /// net laid out as a Bézier patch's is (`ctrl[i][j]`, `i` along u).
+    Bspline { degree: [u32; 2], knots: [Vec<f64>; 2], ctrl: Vec<Vec<Point3>>, weights: Option<Vec<Vec<f64>>> },
     /// The flat face filling a closed chain of curves laid end to end in one plane.
     PlanarFill { boundary: Vec<BSpline> },
     /// A fill spanning a closed chain of curves that need not be flat.
@@ -36,12 +39,13 @@ pub fn sewn(patches: &[Patch], feature: &str) -> Result<Brep> {
         return Err(Error::InvalidInput("a sewn solid needs patches".into()));
     }
     let mut parts = Parts { points: Vec::new(), edges: Vec::new(), faces: Vec::new() };
-    // Each edge's control points, to find a patch's side again when another patch shares it.
-    let mut edge_ctrl: Vec<Vec<Point3>> = Vec::new();
+    // Each edge's side, to find it again when another patch shares it.
+    let mut edge_ctrl: Vec<Side> = Vec::new();
     for (k, p) in patches.iter().enumerate() {
         let names = std::iter::once(FaceName::new(feature, format!("patch_{k}"))).collect();
         let face = match p {
             Patch::Bezier { ctrl } => bezier_face(ctrl, &mut parts, &mut edge_ctrl, names)?,
+            Patch::Bspline { degree, knots, ctrl, weights } => bspline_face(*degree, knots, ctrl, weights.as_deref(), &mut parts, &mut edge_ctrl, names)?,
             Patch::PlanarFill { boundary } => planar_face(boundary, &mut parts, &mut edge_ctrl, names)?,
             Patch::Fill { .. } => return decline("a sewn solid with a fill that is not flat"),
         };
@@ -91,44 +95,111 @@ fn point(parts: &mut Parts, p: Point3) -> usize {
     parts.points.len() - 1
 }
 
-/// A use of the edge on the curve through `ctrl` (a Bézier, in this order): the edge already
-/// there with the same control points either way round, or a new one; `None` for a side whose
-/// points all coincide (a pole: no edge). Control points that match only to within more than the
-/// tolerance but less than a hundred times it are a gap this does not close, and decline.
-fn edge(ctrl: &[Point3], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<Point3>>) -> Result<Option<(usize, bool)>> {
-    let (Some(&a), Some(&z)) = (ctrl.first(), ctrl.last()) else { return decline("a patch side with no points") };
-    if ctrl.iter().all(|q| q.dist(a) <= tol::LINEAR) {
+/// Two knots of a [0, 1] parametrisation this close are one knot, and two weights normalised to
+/// the first this close are one weight.
+const SAME: f64 = 1e-12; // tol: identity of dimensionless knot and weight values
+
+/// A patch side as a curve: degree, knots on [0, 1], control points, and weights normalised so
+/// the first is one (`None` when all are one).
+#[derive(Clone, Debug)]
+struct Side {
+    degree: usize,
+    knots: Vec<f64>,
+    ctrl: Vec<Point3>,
+    weights: Option<Vec<f64>>,
+}
+
+impl Side {
+    /// The Bézier curve through `ctrl`.
+    fn bezier(ctrl: &[Point3]) -> Side {
+        let n = ctrl.len();
+        Side { degree: n.saturating_sub(1), knots: std::iter::repeat_n(0.0, n).chain(std::iter::repeat_n(1.0, n)).collect(), ctrl: ctrl.to_vec(), weights: None }
+    }
+
+    /// The B-spline of `degree` on `knots` through `ctrl`, weighted by `weights`.
+    fn new(degree: usize, knots: &[f64], ctrl: Vec<Point3>, weights: Option<Vec<f64>>) -> Result<Side> {
+        let (Some(&k0), Some(&k1)) = (knots.first(), knots.last()) else { return decline("a patch side with no knots") };
+        if k1 - k0 <= 0.0 {
+            return decline("a patch side on an empty knot range");
+        }
+        let weights = match weights {
+            Some(w) => {
+                let w0 = w.first().copied().unwrap_or(1.0);
+                if w0 <= 0.0 {
+                    return decline("a patch side with a weight that is not positive");
+                }
+                let w: Vec<f64> = w.iter().map(|x| x / w0).collect();
+                if w.iter().all(|x| (x - 1.0).abs() <= SAME) { None } else { Some(w) }
+            }
+            None => None,
+        };
+        Ok(Side { degree, knots: knots.iter().map(|&t| (t - k0) / (k1 - k0)).collect(), ctrl, weights })
+    }
+
+    /// The same curve run the other way.
+    fn reversed(&self) -> Side {
+        let weights = self.weights.as_ref().map(|w| {
+            let last = w.last().copied().unwrap_or(1.0);
+            w.iter().rev().map(|x| x / last).collect()
+        });
+        Side { degree: self.degree, knots: self.knots.iter().rev().map(|&t| 1.0 - t).collect(), ctrl: self.ctrl.iter().rev().copied().collect(), weights }
+    }
+
+    /// How far `o`'s control points are from this side's, when the two have the same degree,
+    /// knots and weights (infinitely far otherwise).
+    fn gap(&self, o: &Side) -> f64 {
+        let close = |x: &[f64], y: &[f64]| x.len() == y.len() && x.iter().zip(y).all(|(a, b)| (a - b).abs() <= SAME);
+        let weights = match (&self.weights, &o.weights) {
+            (None, None) => true,
+            (Some(a), Some(b)) => close(a, b),
+            _ => false,
+        };
+        if self.degree != o.degree || self.ctrl.len() != o.ctrl.len() || !close(&self.knots, &o.knots) || !weights {
+            return f64::INFINITY;
+        }
+        self.ctrl.iter().zip(&o.ctrl).map(|(p, q)| p.dist(*q)).fold(0.0f64, f64::max)
+    }
+
+    fn curve(&self) -> Result<Curve> {
+        Ok(match &self.weights {
+            None => Curve::BSpline(BSpline::new(self.degree, self.knots.clone(), self.ctrl.clone())?),
+            Some(w) => Curve::Nurbs(Box::new(NurbsCurve::new(self.degree, self.knots.clone(), self.ctrl.clone(), Some(w.clone()))?)),
+        })
+    }
+}
+
+/// A use of the edge on `side`: the edge already there with the same curve either way round, or a
+/// new one; `None` for a side whose points all coincide (a pole: no edge). Control points that
+/// match only to within more than the tolerance but less than a hundred times it are a gap this
+/// does not close, and decline.
+fn edge(side: Side, parts: &mut Parts, edge_ctrl: &mut Vec<Side>) -> Result<Option<(usize, bool)>> {
+    let (Some(&a), Some(&z)) = (side.ctrl.first(), side.ctrl.last()) else { return decline("a patch side with no points") };
+    if side.ctrl.iter().all(|q| q.dist(a) <= tol::LINEAR) {
         return Ok(None);
     }
-    let same = |x: &[Point3], y: &mut dyn Iterator<Item = &Point3>| x.iter().zip(y).map(|(p, q)| p.dist(*q)).fold(0.0f64, f64::max);
+    let back = side.reversed();
     for (i, known) in edge_ctrl.iter().enumerate() {
-        if known.len() != ctrl.len() {
-            continue;
-        }
-        let fwd = same(known, &mut ctrl.iter());
-        let back = same(known, &mut ctrl.iter().rev());
+        let (fwd, rev) = (known.gap(&side), known.gap(&back));
         if fwd <= tol::LINEAR {
             return Ok(Some((i, false)));
         }
-        if back <= tol::LINEAR {
+        if rev <= tol::LINEAR {
             return Ok(Some((i, true)));
         }
-        if fwd.min(back) <= 100.0 * tol::LINEAR {
+        if fwd.min(rev) <= 100.0 * tol::LINEAR {
             return decline("two patch sides that meet only to within a gap");
         }
     }
-    let n = ctrl.len();
-    let knots: Vec<f64> = std::iter::repeat_n(0.0, n).chain(std::iter::repeat_n(1.0, n)).collect();
-    let curve = Curve::BSpline(BSpline::new(n - 1, knots, ctrl.to_vec())?);
+    let curve = side.curve()?;
     let (s, e) = (point(parts, a), point(parts, z));
     parts.edges.push((curve, s, e));
-    edge_ctrl.push(ctrl.to_vec());
+    edge_ctrl.push(side);
     Ok(Some((parts.edges.len() - 1, false)))
 }
 
 /// A Bézier patch's face: its tensor surface, its loop the four sides counter-clockwise in
 /// (u, v), a pole side left out.
-fn bezier_face(ctrl: &[Vec<Point3>], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<Point3>>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
+fn bezier_face(ctrl: &[Vec<Point3>], parts: &mut Parts, edge_ctrl: &mut Vec<Side>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
     let nu = ctrl.len();
     let nv = ctrl.first().map_or(0, Vec::len);
     if nu < 2 || nv < 2 || ctrl.iter().any(|r| r.len() != nv) {
@@ -147,6 +218,53 @@ fn bezier_face(ctrl: &[Vec<Point3>], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<
     let sides = [column(0), last, v1, u0];
     let mut lp = Vec::new();
     for side in &sides {
+        if let Some(u) = edge(Side::bezier(side), parts, edge_ctrl)? {
+            lp.push(u);
+        }
+    }
+    Ok(PartFace { surface: Surface::Nurbs(Box::new(surface)), reversed: false, loops: vec![lp], names, shell: 0 })
+}
+
+/// A B-spline patch's face: its tensor surface, its loop the four sides counter-clockwise in
+/// (u, v), each the boundary curve on the patch's own knots and weights, a pole side left out.
+fn bspline_face(
+    degree: [u32; 2],
+    knots: &[Vec<f64>; 2],
+    ctrl: &[Vec<Point3>],
+    weights: Option<&[Vec<f64>]>,
+    parts: &mut Parts,
+    edge_ctrl: &mut Vec<Side>,
+    names: std::collections::BTreeSet<FaceName>,
+) -> Result<PartFace> {
+    let nu = ctrl.len();
+    let nv = ctrl.first().map_or(0, Vec::len);
+    if nu < 2 || nv < 2 || ctrl.iter().any(|r| r.len() != nv) {
+        return Err(Error::InvalidInput("a B-spline patch's net must be rectangular, two rows and columns at least".into()));
+    }
+    if let Some(w) = weights
+        && (w.len() != nu || w.iter().any(|r| r.len() != nv))
+    {
+        return Err(Error::InvalidInput("a B-spline patch's weights must match its net".into()));
+    }
+    let d = |x: u32| usize::try_from(x).unwrap_or(usize::MAX);
+    let (du, dv) = (d(degree[0]), d(degree[1]));
+    let [ku, kv] = knots;
+    let flat: Vec<Point3> = ctrl.iter().flatten().copied().collect();
+    let flat_w = weights.map(|w| w.iter().flatten().copied().collect());
+    let surface = NurbsSurface::new((du, dv), (ku.clone(), kv.clone()), (nu, nv), flat, flat_w)?;
+    let column = |j: usize| -> Vec<Point3> { ctrl.iter().filter_map(|r| r.get(j).copied()).collect() };
+    let w_column = |j: usize| -> Option<Vec<f64>> { weights.map(|w| w.iter().filter_map(|r| r.get(j).copied()).collect()) };
+    let row = |i: usize| -> Vec<Point3> { ctrl.get(i).cloned().unwrap_or_default() };
+    let w_row = |i: usize| -> Option<Vec<f64>> { weights.map(|w| w.get(i).cloned().unwrap_or_default()) };
+    // v = 0 along u, u = 1 along v, v = 1 back along u, u = 0 back along v.
+    let sides = [
+        Side::new(du, ku, column(0), w_column(0))?,
+        Side::new(dv, kv, row(nu - 1), w_row(nu - 1))?,
+        Side::new(du, ku, column(nv - 1), w_column(nv - 1))?.reversed(),
+        Side::new(dv, kv, row(0), w_row(0))?.reversed(),
+    ];
+    let mut lp = Vec::new();
+    for side in sides {
         if let Some(u) = edge(side, parts, edge_ctrl)? {
             lp.push(u);
         }
@@ -157,7 +275,7 @@ fn bezier_face(ctrl: &[Vec<Point3>], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<
 /// A flat fill's face: the plane through its chain, the chain's curves joined end to end into one
 /// loop, run so that each shared edge goes the other way from its first use; declines a chain
 /// that is not flat or does not close.
-fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<Point3>>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
+fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Side>, names: std::collections::BTreeSet<FaceName>) -> Result<PartFace> {
     if boundary.is_empty() {
         return decline("a flat fill with no boundary");
     }
@@ -200,7 +318,7 @@ fn planar_face(boundary: &[BSpline], parts: &mut Parts, edge_ctrl: &mut Vec<Vec<
     }
     let mut lp = Vec::new();
     for c in &chain {
-        if let Some(u) = edge(c, parts, edge_ctrl)? {
+        if let Some(u) = edge(Side::bezier(c), parts, edge_ctrl)? {
             lp.push(u);
         }
     }
@@ -248,6 +366,88 @@ mod tests {
         assert!((v - 8.0).abs() <= 1e-9, "{v}");
         let named = b.face_ids().filter(|&f| b.face(f).names.iter().any(|n| n.face.starts_with("patch_"))).count();
         assert_eq!(named, 6);
+    }
+
+    /// A bilinear-looking net as a B-spline patch: `along_u` points along u (degree one on
+    /// `ku`), two along v (a Bézier line).
+    fn bs(along_u: &[Point3], up: Vec3, ku: &[f64]) -> Patch {
+        let ctrl = along_u.iter().map(|&q| vec![q, q + up]).collect();
+        Patch::Bspline { degree: [1, 1], knots: [ku.to_vec(), vec![0.0, 0.0, 1.0, 1.0]], ctrl, weights: None }
+    }
+
+    #[test]
+    fn two_span_sides_sew_where_both_patches_have_them() {
+        // The 2-cube again, every face's edges along x a two-span line (knots 0 0 ½ 1 1, its
+        // middle point at x = 1): the faces through those edges are B-spline patches, the two
+        // ends (x = 0, x = 2) Bézier ones. Still 8.
+        let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let k2 = [0.0, 0.0, 0.5, 1.0, 1.0];
+        let x_run = |y: f64, z: f64| [p(0.0, y, z), p(1.0, y, z), p(2.0, y, z)];
+        let rev = |a: [Point3; 3]| [a[2], a[1], a[0]];
+        let (ey, ez) = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 0.0, 2.0));
+        let (o, x, y, xy) = (p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(0.0, 2.0, 0.0), p(2.0, 2.0, 0.0));
+        let up = |q: Point3| q + ez;
+        let patches = vec![
+            // bottom z = 0, normal −z: u along −x... (u, v) = (−x, +y) gives (−x) × y = −z
+            bs(&rev(x_run(0.0, 0.0)), ey, &k2),
+            // top z = 2: (u, v) = (+x, +y), x × y = +z
+            bs(&x_run(0.0, 2.0), ey, &k2),
+            // front y = 0: (u, v) = (+x, +z), x × z = −y
+            bs(&x_run(0.0, 0.0), ez, &k2),
+            // back y = 2: (u, v) = (−x, +z), (−x) × z = +y
+            bs(&rev(x_run(2.0, 0.0)), ez, &k2),
+            // the ends, Bézier: x = 2 normal +x, x = 0 normal −x
+            Patch::Bezier { ctrl: quad(x, xy, up(xy), up(x)) },
+            Patch::Bezier { ctrl: quad(y, o, up(o), up(y)) },
+        ];
+        let b = sewn(&patches, "s").unwrap();
+        assert!(check::check(&b).is_empty(), "{:?}", check::check(&b));
+        let v = yack_measure::volume(&b);
+        assert!((v - 8.0).abs() <= 1e-9, "{v}");
+    }
+
+    /// The quarter cylinder of radius 2 and height 3 about the z axis over the first quadrant:
+    /// the curved side a rational quadratic in u (weights 1, √½, 1: an exact quarter circle), the
+    /// two quarter discs ruled from the axis to the arc (their axis side a pole), the two flat
+    /// sides Bézier. The bottom's arc has middle weight `bottom_w`.
+    fn quarter_cylinder(bottom_w: f64) -> Vec<Patch> {
+        let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let h = Vec3::new(0.0, 0.0, 3.0);
+        let arc = [p(2.0, 0.0, 0.0), p(2.0, 2.0, 0.0), p(0.0, 2.0, 0.0)];
+        let w = [1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let wb = [1.0, bottom_w, 1.0];
+        let k_arc = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let k_line = vec![0.0, 0.0, 1.0, 1.0];
+        let o = p(0.0, 0.0, 0.0);
+        vec![
+            // curved: u along the arc, v up; (tangent) × z points out
+            Patch::Bspline { degree: [2, 1], knots: [k_arc.clone(), k_line.clone()], ctrl: arc.iter().map(|&q| vec![q, q + h]).collect(), weights: Some(w.iter().map(|&x| vec![x, x]).collect()) },
+            // bottom: u along the arc, v from the axis out; (tangent) × (radial) = −z
+            Patch::Bspline { degree: [2, 1], knots: [k_arc.clone(), k_line.clone()], ctrl: arc.iter().map(|&q| vec![o, q]).collect(), weights: Some(wb.iter().map(|&x| vec![x, x]).collect()) },
+            // top: u from the axis out, v along the arc; (radial) × (tangent) = +z
+            Patch::Bspline { degree: [1, 2], knots: [k_line, k_arc], ctrl: vec![vec![o + h; 3], arc.iter().map(|&q| q + h).collect()], weights: Some(vec![w.to_vec(), w.to_vec()]) },
+            // y = 0, normal −y, and x = 0, normal −x
+            Patch::Bezier { ctrl: quad(o, arc[0], arc[0] + h, o + h) },
+            Patch::Bezier { ctrl: quad(o, o + h, arc[2] + h, arc[2]) },
+        ]
+    }
+
+    #[test]
+    fn rational_patches_sew_a_quarter_cylinder() {
+        // V = π·2²/4·3 = 3π.
+        let b = sewn(&quarter_cylinder(std::f64::consts::FRAC_1_SQRT_2), "s").unwrap();
+        assert!(check::check(&b).is_empty(), "{:?}", check::check(&b));
+        let v = yack_measure::volume(&b);
+        let want = 3.0 * std::f64::consts::PI;
+        assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+        assert!(b.edge_ids().any(|e| matches!(b.edge(e).curve, Some(Curve::Nurbs(_)))));
+    }
+
+    #[test]
+    fn sides_that_differ_only_in_weights_do_not_sew() {
+        // The bottom's arc weighted 1, ½, 1 (same control points, not the curved side's circle):
+        // the two arc sides are different curves, so the set does not close.
+        assert!(matches!(sewn(&quarter_cylinder(0.5), "s"), Err(Error::Unsupported(_))));
     }
 
     #[test]

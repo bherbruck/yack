@@ -903,3 +903,107 @@ fn the_native_swept_rung_names_a_screwed_tetrahedron_for_history() -> Result<()>
     assert_eq!(built_by(&tet.swept(&screw)?), "native");
     Ok(())
 }
+
+
+/// yack-swept's legs one after another (native) under `force_op`: a cube slid 5 along x and then
+/// 5 along y, 1500 + 1500 − 1000 = 2000, every face with a History origin (invariant 3).
+#[cfg(feature = "bakeoff")]
+#[test]
+fn the_native_swept_rung_sweeps_legs_one_after_another() -> Result<()> {
+    use yack::bakeoff::{Engine, built_by, force, force_op};
+    let cube = block(&Frame::WORLD, [10.0, 10.0, 10.0])?;
+    let legs = Motion::then(vec![Motion::slide([5.0, 0.0, 0.0]), Motion::slide([0.0, 5.0, 0.0])]);
+    force_op("swept", Engine::Native);
+    let made = cube.swept(&legs);
+    force(Engine::Both);
+    let s = made?;
+    assert_eq!(built_by(&s), "native");
+    assert!((s.volume() - 2000.0).abs() < 1e-9 * 2000.0, "volume {}", s.volume());
+    let found = audit("swept", &[&cube], &s);
+    assert!(found.is_empty(), "swept: {found:?}");
+    Ok(())
+}
+
+
+/// w-m11's native rungs behind cadrs, under `force_op(.., Native)`: a block's top replaced by a
+/// Bézier net, filled by four parabolas, and a square mitred round an elbow, each with every face
+/// given a History origin (invariant 3), or a decline (Unsupported, never Invalid: the facade
+/// checks the stated requirements, so a kernel's InvalidInput declines).
+#[cfg(feature = "bakeoff")]
+#[test]
+fn the_native_replace_face_and_mitred_rungs_name_their_faces_or_decline() -> Result<()> {
+    use yack::bakeoff::{Engine, built_by, force, force_op};
+    let b = block(&Frame::WORLD, [10.0, 10.0, 10.0])?;
+    let top = b.face_at([5.0, 5.0, 10.0])?;
+    let net = vec![vec![[0.0, 0.0, 12.0].into(), [0.0, 10.0, 12.0].into()], vec![[10.0, 0.0, 12.0].into(), [10.0, 10.0, 12.0].into()]];
+    let corners = [[0., 0.], [10., 0.], [10., 10.], [0., 10.], [0., 0.]];
+    let mids = [[5., 0., 14.], [10., 5., 6.], [5., 10., 6.], [0., 5., 14.]];
+    let arcs = mids.iter().zip(corners.iter().zip(corners.iter().skip(1))).map(|(m, ([a, c], [d, e]))| Spline3::bezier(&[[*a, *c, 10.], *m, [*d, *e, 10.]])).collect::<Result<Vec<_>>>()?;
+    let square = Profile::rectangle([-5.0, -5.0], [5.0, 5.0])?;
+    let path = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [20.0, 34.64101615137755, 0.0]].map(Point3::from);
+    force_op("replace_face", Engine::Native);
+    let raised = b.replace_face(top, &Patch::Bezier { ctrl: net });
+    let filled = b.replace_face(top, &Patch::Fill { boundary: arcs });
+    force_op("sweep_mitered", Engine::Native);
+    let elbow = sweep_mitered(&Frame::along([0.0, 0.0, 0.0], [1.0, 0.0, 0.0])?, &square, &path, false);
+    force(Engine::Both);
+    for (name, input, out) in [("replace_face net", Some(&b), raised), ("replace_face fill", Some(&b), filled), ("sweep_mitered", None, elbow)] {
+        match out {
+            Ok(s) => {
+                assert_eq!(built_by(&s), "native", "{name}");
+                let found = audit(name, input.as_slice(), &s);
+                assert!(found.is_empty(), "{name}: {found:?}");
+                eprintln!("{name}: {} faces, every one with an origin", s.faces().len());
+            }
+            Err(e) => {
+                assert_eq!(e.kind, ErrorKind::Unsupported, "{name}: {e}");
+                eprintln!("{name}: declined ({})", e.detail);
+            }
+        }
+    }
+    Ok(())
+}
+
+
+/// The drum pushed through a plate (bench swept/drum-pushed-through-plate), for the cut_swept tests.
+#[cfg(feature = "bakeoff")]
+fn drum_through_plate() -> Result<(Solid, Solid, Motion)> {
+    let side = Frame::new([6.0, 0.0, -5.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])?;
+    Ok((block(&Frame::at([0.0, -5.0, 0.0]), [20.0, 10.0, 4.0])?, cylinder(&side, 2.0, 8.0)?, Motion::slide([0.0, 0.0, 16.0])))
+}
+
+/// cut_swept's native rung holds nothing from cadrs: a drum pushed through a plate, cut under
+/// `force_op(.., Native)` by yack-swept's sweep and yack's difference, and with every cadrs rung
+/// off (`NoCadrs`) the same cut, of the same volume.
+#[cfg(feature = "bakeoff")]
+#[test]
+fn the_native_cut_swept_rung_holds_nothing_from_cadrs() -> Result<()> {
+    use yack::bakeoff::{Engine, built_by, force, force_op};
+    let (plate, drum, push) = drum_through_plate()?;
+    force_op("cut_swept", Engine::Native);
+    let made = plate.cut_swept(&drum, &push);
+    force(Engine::NoCadrs);
+    let without = plate.cut_swept(&drum, &push);
+    force(Engine::Both);
+    let s = made?;
+    assert_eq!(built_by(&s), "native");
+    assert!(s.check().is_empty());
+    assert!((without?.volume() - s.volume()).abs() <= 1e-9 * s.volume());
+    Ok(())
+}
+
+/// cut_swept's composed native rung names every face: the plate's, the drum's, and the faces the
+/// drum's sweep makes (the sweep's feature handed on as the cut's), invariant 3.
+#[cfg(feature = "bakeoff")]
+#[test]
+fn the_native_cut_swept_rung_names_its_faces_for_history() -> Result<()> {
+    use yack::bakeoff::{Engine, force, force_op};
+    let (plate, drum, push) = drum_through_plate()?;
+    force_op("cut_swept", Engine::Native);
+    let made = plate.cut_swept(&drum, &push);
+    force(Engine::Both);
+    let s = made?;
+    let found = audit("cut_swept", &[&plate, &drum], &s);
+    assert!(found.is_empty(), "cut_swept: {found:?}");
+    Ok(())
+}

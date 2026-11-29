@@ -21,40 +21,10 @@ pub(crate) struct Rung<'a> {
     pub(crate) run: &'a dyn Fn() -> Result<Solid>,
 }
 
-/// Ops cadrs runs first until the bake-off (doc/donors.md) orders them; springrep first elsewhere.
-/// (chamfer went back to springrep first: cadrs-first lost 77 chamfer-prism conformance cases.)
-/// (delete_faces, draft, move_faces, offset_faces, shell and shell_outward went springrep first:
-/// doc/donors.md.)
-const CADRS_FIRST: &[&str] = &["swept"];
-
-
-/// Whether cadrs leads `op`'s ladder.
-pub(crate) fn cadrs_first(op: &str) -> bool {
-    CADRS_FIRST.contains(&op)
-}
-
-/// The springrep and cadrs rungs in `op`'s order. Validation comes first in every op (PLAN §4.2
-/// rule 7), and springrep's is the reference: where cadrs leads and builds, springrep still runs,
-/// and its `Invalid` vetoes the result (cadrs builds from some inputs the contract calls invalid:
-/// a shell as thick as the part, a chamfer too big for its faces, a step raised past the next).
+/// The springrep rung, then cadrs's for what it declines (every such op runs springrep first since
+/// the bake-offs in doc/donors.md; validation still comes first in every op, PLAN §4.2 rule 7).
 pub(crate) fn two<'a>(op: &'static str, springrep: &'a dyn Fn() -> Result<Solid>, cadrs: &'a dyn Fn() -> Result<Solid>) -> Result<Solid> {
-    let (s, c) = (Rung { name: "springrep", run: springrep }, Rung { name: "cadrs", run: cadrs });
-    if !cadrs_first(op) {
-        return ladder(op, &[s, c]);
-    }
-    let built = ladder(op, &[c, s])?;
-    if built.built_by() == "cadrs" {
-        #[cfg(feature = "bakeoff")]
-        if crate::bakeoff::forced() == crate::bakeoff::Engine::Cadrs {
-            return Ok(built);
-        }
-        if let Err(e) = springrep()
-            && e.kind == ErrorKind::Invalid
-        {
-            return Err(e);
-        }
-    }
-    Ok(built)
+    ladder(op, &[Rung { name: "springrep", run: springrep }, Rung { name: "cadrs", run: cadrs }])
 }
 
 /// Whether a rung's refusal ends the ladder: `Invalid` (the input breaks a stated requirement of

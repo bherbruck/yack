@@ -1049,3 +1049,108 @@ fn deleting_the_round_of_a_half_torus_rim_leaves_the_half_torus() {
     close(measure::volume(&healed), 24.0 * PI * PI);
     assert!(crate::check::check(&healed).is_empty());
 }
+
+#[test]
+fn a_turned_chamfer_that_runs_off_a_narrow_face_is_refused_and_a_narrow_one_is_exact() {
+    // A 10 x 10 x 5 block with a hole of radius 3 through it centred at (4, 4): the top face is 1 wide
+    // between the hole and the two near sides. Chamfered 2 along the top the strip runs off it (refused);
+    // 0.5 along each of the top and the wall takes off the triangle (3, 5), (3.5, 5), (3, 4.5) turned about
+    // the hole: 2 pi (19/6) (1/8).
+    let block = crate::primitive::block(&Frame::WORLD, Vec3::new(10.0, 10.0, 5.0), "b").unwrap();
+    let hole = crate::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(4.0, 4.0, -1.0)), 3.0, 7.0, "h").unwrap();
+    let part = boolean::difference(&block, &hole).unwrap();
+    let rim = part.edge_ids().find(|&e| matches!(part.edge(e).curve, Some(Curve::Circle(ref c)) if (c.radius - 3.0).abs() < 1e-9 && (c.frame.origin.z - 5.0).abs() < 1e-9)).unwrap();
+    let top = part.face_ids().find(|&g| matches!(part.face(g).surface, Surface::Plane(_)) && part.edge_uses(rim).iter().any(|&u| part.coedge_face(u) == g)).unwrap();
+    assert!(matches!(chamfer_two(&part, rim, top, 2.0, 1.0, "c"), Err(Error::InvalidInput(_))));
+    assert!(matches!(crate::turned_chamfer::fillet_edge(&part, rim, top, 2.0, "r"), Err(Error::InvalidInput(_))));
+    let cut = chamfer_two(&part, rim, top, 0.5, 0.5, "c").unwrap();
+    close(measure::volume(&cut), measure::volume(&part) - 2.0 * PI * (19.0 / 6.0) / 8.0);
+}
+
+#[test]
+fn a_straight_strip_that_runs_into_a_hole_away_from_its_middle_is_refused() {
+    // A 10 x 10 x 5 block with a hole of radius 0.6 through it at (3, 0.8): the top face's front edge
+    // (y = 0) has the hole's rim 0.2 to 1.4 from it, from x = 2.4 to 3.6 but not at its middle, x = 5.
+    // Chamfered 1 or rounded 1 the strip runs into the hole (refused); chamfered 0.15 it is clear and
+    // takes off the triangle of legs 0.15 the whole 10 long; a variable round 0.3 growing to 0.9 reaches
+    // the hole at x = 3 (feet 0.48) and is refused.
+    let block = crate::primitive::block(&Frame::WORLD, Vec3::new(10.0, 10.0, 5.0), "b").unwrap();
+    let hole = crate::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(3.0, 0.8, -1.0)), 0.6, 7.0, "h").unwrap();
+    let part = boolean::difference(&block, &hole).unwrap();
+    let e = edge_through(&part, Point3::new(5.0, 0.0, 5.0));
+    let top = part.face_ids().find(|&g| matches!(part.face(g).surface, Surface::Plane(_)) && crate::measure::face_bbox(&part, g).min.z > 4.9).unwrap();
+    assert!(matches!(chamfer_two_straight(&part, e, top, 1.0, 1.0, "c"), Err(Error::InvalidInput(_))));
+    assert!(matches!(crate::straight_round::fillet_edge(&part, e, top, 1.0, "r"), Err(Error::InvalidInput(_))));
+    assert!(matches!(crate::variable_round::fillet_variable(&part, e, Point3::new(0.0, 0.0, 5.0), 0.3, 0.9, "v"), Err(Error::InvalidInput(_))));
+    let cut = chamfer_two_straight(&part, e, top, 0.15, 0.15, "c").unwrap();
+    close(measure::volume(&cut), measure::volume(&part) - 0.15 * 0.15 / 2.0 * 10.0);
+}
+
+#[test]
+fn a_straight_strip_that_a_slanted_side_narrows_is_refused() {
+    // A 10 x 10 x 5 block cut by the plane y = 3 - x / 4 (the part above removed): the top face is
+    // 3 wide at x = 0 and 0.5 wide at x = 10, 1.75 at the middle. Chamfered 1 along the front edge its
+    // strip runs off the face where it is narrow (refused); 0.4 fits and takes off 0.08 x 10.
+    let block = crate::primitive::block(&Frame::WORLD, Vec3::new(10.0, 10.0, 5.0), "b").unwrap();
+    let n = Vec3::new(0.25, 1.0, 0.0).unit().unwrap();
+    let cap = boolean::half_space(&block, Point3::new(0.0, 3.0, 0.0), n).unwrap();
+    let part = boolean::difference(&block, &cap).unwrap();
+    let e = edge_through(&part, Point3::new(5.0, 0.0, 5.0));
+    let top = part.face_ids().find(|&g| matches!(part.face(g).surface, Surface::Plane(_)) && crate::measure::face_bbox(&part, g).min.z > 4.9).unwrap();
+    assert!(matches!(chamfer_two_straight(&part, e, top, 1.0, 1.0, "c"), Err(Error::InvalidInput(_))));
+    let cut = chamfer_two_straight(&part, e, top, 0.4, 0.4, "c").unwrap();
+    close(measure::volume(&cut), measure::volume(&part) - 0.08 * 10.0);
+}
+
+#[test]
+fn an_octahedron_chamfered_edge_by_edge_ends_each_chamfer_on_the_ones_before() {
+    // |x| + |y| + |z| <= a = 10, every edge chamfered sqrt 6 (k = 2) one after another: the chamfers meet in
+    // the planes |x| + |y| <= a - k and the like, so the solid is the octahedron less, in each octant, the
+    // three wedges beyond them, R = integral of s (a - s) over a - k <= s <= a each, less the three regions
+    // two of them share, k^3 / 3 each: V = 4 a^3 / 3 - 8 (3 R - k^3) = 2944 / 3, with 8 + 12 = 20 faces.
+    // An earlier chamfer's cut runs on behind the end of a later edge before it turns (the strip's band
+    // check must not take that for a side edge in the way).
+    let mut planes = Vec::new();
+    for sx in [1.0, -1.0] {
+        for sy in [1.0, -1.0] {
+            for sz in [1.0, -1.0] {
+                planes.push(([sx, sy, sz], 10.0));
+            }
+        }
+    }
+    let octa = polyhedron(&planes);
+    let mids: Vec<Point3> = octa.edge_ids().map(|e| (octa.vertex(octa.edge(e).start).point + octa.vertex(octa.edge(e).end).point) * 0.5).collect();
+    assert_eq!(mids.len(), 12);
+    let mut part = octa;
+    for p in mids {
+        let e = edge_through(&part, p);
+        let face = part.edge_uses(e).first().map(|&u| part.coedge_face(u)).unwrap();
+        part = chamfer_two_straight(&part, e, face, 6.0_f64.sqrt(), 6.0_f64.sqrt(), "c").unwrap();
+    }
+    let r = 5.0 * (100.0 - 64.0) - (1000.0 - 512.0) / 3.0;
+    close(measure::volume(&part), 4000.0 / 3.0 - 8.0 * (3.0 * r - 8.0));
+    assert_eq!(part.face_ids().count(), 20);
+    assert!(crate::check::check(&part).is_empty());
+}
+
+
+#[test]
+fn a_lines_sweep_direction_is_its_unit_direction_whatever_its_speed() {
+    // A bridged solid's edges run over 0..1 on a line whose direction is the whole chord (length 8 sqrt 2
+    // here); the chamfer's prism is swept along the unit direction, or it stops ~400 short of the solid and
+    // leaves it as it was. (A solid with such lines cannot be built here: healing assumes unit speed.)
+    let chord = Vec3::new(8.0, 8.0, 0.0);
+    let line = crate::geom::Line { origin: Point3::new(1.0, 2.0, 3.0), dir: chord };
+    let dir = crate::straight_chamfer::sweep_direction(&line).unwrap();
+    assert!((dir.norm() - 1.0).abs() < 1e-12);
+    assert!((dir.dot(Vec3::new(1.0, 1.0, 0.0)) - 2.0_f64.sqrt()).abs() < 1e-12);
+    let none = crate::geom::Line { origin: Point3::new(0.0, 0.0, 0.0), dir: Vec3::new(0.0, 0.0, 0.0) };
+    assert!(matches!(crate::straight_chamfer::sweep_direction(&none), Err(Error::InvalidInput(_))));
+}
+
+#[test]
+fn a_prism_that_cut_nothing_is_a_decline_not_the_solid_back() {
+    // A positive setback always leaves the chamfer's face; a solid without one is the input, unchanged.
+    let cube = crate::primitive::block(&Frame::WORLD, Vec3::new(10.0, 10.0, 10.0), "c").unwrap();
+    assert!(matches!(crate::straight_chamfer::cut_a_face(cube, "c", "bevel_0"), Err(Error::Unsupported(_))));
+}

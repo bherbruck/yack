@@ -10,3 +10,9 @@
 
 pub(crate) mod motion;
 pub(crate) mod grazing;
+pub(crate) mod sheet;
+pub(crate) mod contour;
+pub(crate) mod trim;
+pub(crate) mod orbit;
+pub(crate) mod moving;
+pub(crate) mod cut;

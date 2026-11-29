@@ -71,7 +71,7 @@ pub fn fillet_concave_corner(s: &Brep, edges: &[EdgeId], r: f64, feature: &str) 
         prism.rename_faces(|n| {
             if n.feature.starts_with('\u{1}') && n.face == "a" { vec![FaceName::new(feature, format!("round_{k}"))] } else { Vec::new() }
         });
-        out = boolean::union(&out, &prism)?;
+        out = crate::straight_chamfer::cut_a_face(boolean::union(&out, &prism)?, feature, &format!("round_{k}"))?;
     }
     // The corner: the cube of side r at the vertex less the ball.
     let frame = Frame::new(p, u2, u0)?;

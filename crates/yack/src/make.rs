@@ -412,7 +412,16 @@ pub fn sweep_mitered(frame: &Frame, profile: &Profile, corners: &[Point3], close
     if !frame.starts_run(a, b) {
         return Err(Error::invalid(op, "frame", "frame must sit on corners[0] with z along the first run"));
     }
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::sweep_mitered(op, frame, profile, corners, closed) }]))
+    let cadrs = || engine_cadrs::sweep_mitered(op, frame, profile, corners, closed);
+    // yack-build's mitred sweep after cadrs, as "native" until a bake-off orders it; its sides are
+    // `seg:side` (beside their segments' own names), its ends `start` and `end` on an open path
+    let native = || {
+        let feature = engine::feature();
+        let path: Vec<_> = corners.iter().map(|&c| engine::p3(c)).collect();
+        let made = yack_build::mitered::sweep_mitered(&engine::frame(frame), &engine::profile(op, profile, None)?, &path, closed, &feature);
+        engine::invalid_declines(op, engine::made_as(&feature, op, &[("side", "seg:side")], made))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
 }
 
 /// The solid(s) the `patches` bound once sewn edge to edge: every patch's face built, their

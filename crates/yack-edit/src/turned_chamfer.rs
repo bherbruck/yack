@@ -11,7 +11,7 @@ use std::f64::consts::TAU;
 use crate::{
     Error, Result, boolean,
     geom::{Curve, Surface},
-    math::{Frame, Point3, Vec2},
+    math::{Frame, Point3, Vec2, Vec3},
     profile::{NamedSegment, Profile, ProfileLoop, Segment},
     sweep::revolve,
     tol,
@@ -52,6 +52,50 @@ impl Face {
             }
             _ => None,
         }
+    }
+}
+
+/// How far along a face of revolution about the axis through `o` along `up`, in the half plane of the
+/// axis, `p` lies: the distance from the axis on a plane, the height on a cylinder or cone, the angle
+/// from the axis at the centre on a sphere. A circle about the axis is one value of it.
+fn along_profile(surface: &Surface, o: Point3, up: Vec3, p: Point3) -> Option<f64> {
+    let height = (p - o).dot(up);
+    let radial = (p - o - up * height).norm();
+    match surface {
+        Surface::Plane(_) => Some(radial),
+        Surface::Cylinder(_) | Surface::Cone(_) => Some(height),
+        Surface::Sphere(sp) => Some(radial.atan2((p - sp.frame.origin).dot(up))),
+        _ => None,
+    }
+}
+
+/// The least and greatest [`along_profile`] over the edge `x` of a face on `surface`: one value for
+/// a circle about the axis, and on a plane (square to the axis through `o`) the distances of a line
+/// or of any circle from `o`. `None` for anything else.
+fn edge_span(s: &Brep, x: EdgeId, surface: &Surface, o: Point3, up: Vec3) -> Option<(f64, f64)> {
+    let edge = s.edge(x);
+    // A pole: an edge that is one point, with no curve.
+    let Some(curve) = edge.curve.as_ref() else {
+        let v = along_profile(surface, o, up, s.vertex(edge.start).point).filter(|_| edge.start == edge.end)?;
+        return Some((v, v));
+    };
+    match (curve, surface) {
+        (Curve::Circle(c), _) if c.frame.z.cross(up).norm() <= 1e-9 && (c.frame.origin - o).cross(up).norm() <= 1e-9 => { // tol: a cosine, and a distance
+            let v = along_profile(surface, o, up, c.frame.origin + c.frame.x * c.radius)?;
+            Some((v, v))
+        }
+        (Curve::Circle(c), Surface::Plane(_)) => {
+            let off = (c.frame.origin - o).norm();
+            Some(((c.radius - off).abs(), c.radius + off))
+        }
+        (Curve::Line(_), Surface::Plane(_)) => {
+            let (p0, p1) = (curve.eval(edge.range.0), curve.eval(edge.range.1));
+            let v = p1 - p0;
+            let len2 = v.dot(v);
+            let t = if len2 > 0.0 { ((o - p0).dot(v) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            Some(((p0 + v * t - o).norm(), (p0 - o).norm().max((p1 - o).norm())))
+        }
+        _ => None,
     }
 }
 
@@ -155,6 +199,29 @@ fn turned(s: &Brep, e: EdgeId, face: FaceId, along_face: f64, along_other: f64, 
     for (face, p) in [(first, pa), (second, pb)] {
         if p.x < -tol::LINEAR || !crate::measure::face_at(s, space(p)).is_some_and(|(g, d)| g == face && d <= 10.0 * tol::LINEAR) {
             return Err(Error::InvalidInput("a chamfer whose contact leaves its face".into()));
+        }
+    }
+    // The strip turns all the way round the axis: no other edge of either face may lie between the edge
+    // and its contact circle, or the cut runs off the face where it is narrower (the one point above is
+    // only where the edge's own start is).
+    for (face, f, p) in [(&a, first, pa), (&b, second, pb)] {
+        let (Some(from), Some(to)) = (along_profile(&face.surface, o, up, k3), along_profile(&face.surface, o, up, space(p))) else {
+            return Err(Error::Unsupported("a turned chamfer along a face of this kind".into()));
+        };
+        let (lo, hi) = (from.min(to) + tol::LINEAR, from.max(to) - tol::LINEAR);
+        for x in s.edge_ids().filter(|&x| x != e) {
+            let uses = s.edge_uses(x);
+            let on_face = uses.iter().filter(|&&u| s.coedge_face(u) == f).count();
+            // Not an edge of this face, or the seam of a face of revolution (both its uses).
+            if on_face == 0 || on_face >= 2 {
+                continue;
+            }
+            let Some((near, far)) = edge_span(s, x, &face.surface, o, up) else {
+                return Err(Error::Unsupported("a turned chamfer past an edge it cannot place".into()));
+            };
+            if far > lo && near < hi {
+                return Err(Error::InvalidInput("a chamfer whose strip runs into another edge of its face".into()));
+            }
         }
     }
     // What the chamfer takes off a convex edge is the strip beyond the chord, reaching past the corner;

@@ -132,8 +132,9 @@ fn a_ball_grooves_a_plate_along_a_spline_through_cadrs() {
 fn a_slid_block_is_a_longer_block() {
     let s = cube([0.0; 3]).swept(&Motion::slide([3.0, 0.0, 0.0])).unwrap();
     close(s.volume(), 8.0 + 2.0 * 2.0 * 3.0);
+    // a single slide is yack-swept's since the swept promotion (-267)
     #[cfg(feature = "bakeoff")]
-    assert_eq!(yack::bakeoff::built_by(&s), "cadrs");
+    assert_eq!(yack::bakeoff::built_by(&s), "native");
 }
 
 #[test]

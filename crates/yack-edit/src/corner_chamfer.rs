@@ -52,7 +52,7 @@ pub fn chamfer_edges(s: &Brep, edges: &[EdgeId], d: f64, feature: &str) -> Resul
         prism.rename_faces(|n| {
             if n.feature.starts_with('\u{1}') && n.face == "a" { vec![FaceName::new(feature, format!("bevel_{k}"))] } else { Vec::new() }
         });
-        out = boolean::difference(&out, &prism)?;
+        out = crate::straight_chamfer::cut_a_face(boolean::difference(&out, &prism)?, feature, &format!("bevel_{k}"))?;
     }
     // The corners.
     let chamfered = |e: EdgeId| edges.contains(&e);

@@ -60,6 +60,10 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// How near a marched curve's spline an exact duplicate of its section lies (mm): the fit's own error, far above
+/// the tolerance and far below any feature.
+const NEAR_MARCHED: f64 = 1e-4; // tol: a fit's error, not a coincidence tolerance
+
 impl<'a> Work<'a> {
     /// Step 1c: every face pair's intersection curves, and coincident pairs.
     pub(super) fn intersect_faces(&mut self) -> Result<()> {
@@ -556,6 +560,24 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Whether piece `i` runs along piece `j` of a marched curve: a marched curve's spline is a hair off the
+    /// true section (more than the tolerance: it is only fitted), so an exact duplicate of the section is no
+    /// nearer it than that. Each sample of `i` is on both surfaces the curve was marched on, to within
+    /// `within`, and near the spline all the same ([`NEAR_MARCHED`]).
+    fn along_marched(&self, i: usize, j: usize, within: f64) -> bool {
+        let Some(pj) = self.pieces.get(j) else {
+            return false;
+        };
+        let Some(Curve::Intersection(marched)) = self.bases.get(pj.base).and_then(|b| b.curve.as_deref()) else {
+            return false;
+        };
+        let spline = Curve::Intersection(marched.clone());
+        [0.25, 0.5, 0.75].iter().all(|&f| {
+            let p = self.piece_point(i, f);
+            marched.surfaces.iter().all(|s| geom::distance_to(s, p) <= within) && csi::curve_distance(&spline, pj.range, p).0 <= NEAR_MARCHED
+        })
+    }
+
     /// Step 2b: pieces that run along each other become one, the lowest-ranked.
     pub(super) fn dedup(&mut self) {
         let n = self.pieces.len();
@@ -591,7 +613,8 @@ impl<'a> Work<'a> {
                     let within = tol::coincidence(bj.tol, bi.tol);
                     let same = [0.25, 0.5, 0.75].iter().all(|&f| {
                         csi::curve_distance(cj, pj.range, self.piece_point(i, f)).0 <= within
-                    });
+                    }) || self.along_marched(i, j, within)
+                        || self.along_marched(j, i, within);
                     if same {
                         let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
                         if ri != rj {

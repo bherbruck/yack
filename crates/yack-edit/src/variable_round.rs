@@ -8,7 +8,7 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::{
-    Error, Result, blend::shaped::plane_of, boolean,
+    Error, Result, blend::shaped::plane_of, boolean, straight_chamfer::band_clear,
     geom::Curve,
     math::{Frame, Point3, Vec2, Vec3},
     named,
@@ -106,6 +106,12 @@ pub fn fillet_variable(s: &Brep, e: EdgeId, from: Point3, r_from: f64, r_to: f64
                 return Err(Error::InvalidInput("a variable fillet whose circle does not fit on its faces".into()));
             }
         }
+    }
+    // The whole of each circle's strip, which grows evenly from one end's feet to the other's.
+    let feet = |r: f64| r / half.tan();
+    for (u, face) in [(ua, f), (ub, g)] {
+        let limit = |t: f64| feet(r_from) + (feet(r_to) - feet(r_from)) * (t / len).clamp(0.0, 1.0);
+        band_clear(s, e, face, (p0, dir, u), &limit, feet(r_from).max(feet(r_to)))?;
     }
     let x_hint = ua;
     let (fr0, fr1) = (Frame::new(p0, dir, x_hint)?, Frame::new(p1, dir, x_hint)?);

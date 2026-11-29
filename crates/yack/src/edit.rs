@@ -121,20 +121,53 @@ impl Solid {
         }
         if let crate::Patch::Fill { boundary } = patch {
             let i = u64::from(face.index());
+            // yack-edit's Coons fill of four rails after cadrs, as "native" until a bake-off orders it
+            let native = || {
+                let feature = engine::feature();
+                let f = self.sr_face(op, "face", face)?;
+                let rails: Vec<yack_edit::coons::Rail> = boundary
+                    .iter()
+                    .map(|s| yack_edit::coons::Rail { degree: s.degree(), knots: s.knots().to_vec(), ctrl: s.ctrl().iter().map(|&q| engine::p3(q)).collect() })
+                    .collect();
+                engine::invalid_declines(op, engine::made(&feature, op, yack_edit::coons::fill_face(self.need(op)?, f, &rails, &feature)))
+            };
             return firewall::op(op, &[self], || {
-                ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::replace_face_fill(op, self, i, boundary) }])
+                ladder::ladder(
+                    op,
+                    &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::replace_face_fill(op, self, i, boundary) }, ladder::Rung { name: "native", run: &native }],
+                )
             });
         }
         let (degree, [ku, kv], poles, weights) = crate::input::patch_net(op, patch)?;
         let d = degree.map(|x| usize::try_from(x).unwrap_or(usize::MAX));
         let i = u64::from(face.index());
+        // yack-edit's net replacement after cadrs, as "native" until a bake-off orders it; the face
+        // is renamed `<feature>.patch` beside its old names
+        let native = || {
+            let feature = engine::feature();
+            let f = self.sr_face(op, "face", face)?;
+            let net = |c: &Vec<Vec<crate::Point3>>| c.iter().map(|r| r.iter().map(|&q| engine::p3(q)).collect()).collect();
+            let p = match patch {
+                crate::Patch::Bezier { ctrl } => yack_edit::replace::Patch::Bezier { ctrl: net(ctrl) },
+                crate::Patch::Bspline { degree, knots, ctrl, weights } => {
+                    yack_edit::replace::Patch::Bspline { degree: *degree, knots: knots.clone(), ctrl: net(ctrl), weights: weights.clone() }
+                }
+                crate::Patch::Fill { .. } | crate::Patch::PlanarFill { .. } => {
+                    return Err(Error::new(crate::ErrorKind::Unsupported, op, "a fill is not a net"));
+                }
+            };
+            engine::invalid_declines(op, engine::made(&feature, op, yack_edit::replace::replace_face(self.need(op)?, f, &p, &feature)))
+        };
         firewall::op(op, &[self], || {
             ladder::ladder(
                 op,
-                &[ladder::Rung {
-                    name: "cadrs",
-                    run: &|| engine_cadrs::op(op, self, |k, id| glue::replace_face(k, id, i, d, &ku, &kv, &poles, weights.as_deref())),
-                }],
+                &[
+                    ladder::Rung {
+                        name: "cadrs",
+                        run: &|| engine_cadrs::op(op, self, |k, id| glue::replace_face(k, id, i, d, &ku, &kv, &poles, weights.as_deref())),
+                    },
+                    ladder::Rung { name: "native", run: &native },
+                ],
             )
         })
     }
@@ -473,6 +506,15 @@ impl Solid {
                 ladder::Rung { name: "cadrs", run: &|| engine_cadrs::swept(self, motion) },
             ],
         )
+    }
+
+    /// The sweep from yack's own rungs only (no cadrs rung): for rungs that must not contain cadrs,
+    /// cut_swept's native rung among them. Declines where yack-swept does.
+    pub(crate) fn swept_native(&self, motion: &Motion) -> Result<Solid> {
+        if self.is_empty() {
+            return Ok(Solid::empty());
+        }
+        ladder::ladder("swept", &[ladder::Rung { name: "native", run: &|| crate::engine_swept::swept(self, motion) }])
     }
 
     /// The image under a similarity (rigid, uniform scale, mirror): a [`Similarity`], or a

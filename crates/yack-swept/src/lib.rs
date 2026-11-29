@@ -10,6 +10,7 @@
 
 mod by_faces;
 mod envelope;
+pub mod legs;
 
 use yack_base::kernel::{Error, Result};
 use yack_math::kernel::{Point3, Vec3};
@@ -65,7 +66,7 @@ pub fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> {
 }
 
 /// `b`, where the checker finds no issue in it; else a decline listing the issues.
-fn finish(b: Brep) -> Result<Brep> {
+pub(crate) fn finish(b: Brep) -> Result<Brep> {
     let issues = yack_check::check(&b);
     if issues.is_empty() {
         Ok(b)
@@ -316,14 +317,145 @@ mod tests {
     }
 
     #[test]
-    fn carried_faces_keep_their_names_and_new_ones_are_the_features() {
-        use yack_topo::FaceName;
-        let s = swept(&cube(), &Motion::Slide { by: Vec3::new(5.0, 0.0, 0.0) }, "f").unwrap();
-        let names: Vec<FaceName> =
-            s.face_ids().flat_map(|f| s.face(f).names.iter().cloned()).collect();
-        assert!(names.contains(&FaceName::new("f", FaceName::END)), "{names:?}");
-        assert!(names.iter().any(|n| n.feature == "box"), "{names:?}");
-        assert!(names.iter().all(|n| n.feature == "box" || n.feature == "f"), "{names:?}");
+    fn a_ring_beside_the_axis_turned_whole() {
+        // brep-bench swept/ring-lying-flat-turned-whole's ring: R 3, r 1, about (8, 0, 0), z up,
+        // all the way round z. At height z (|z| ≤ 1) the ring reaches from 5 − s to 11 + s from
+        // the axis (s = √(1 − z²)), every distance between: π∫((11 + s)² − (5 − s)²) dz
+        // = π∫(96 + 32 s) dz = π(192 + 16π).
+        let frame = Frame::new(Point3::new(8.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let ring = yack_build::primitive::torus(&frame, 3.0, 1.0, "ring").unwrap();
+        let pi = std::f64::consts::PI;
+        let whole =
+            Motion::Turn { axis_point: Point3::ZERO, axis: Vec3::Z, from: 0.0, to: 2.0 * pi };
+        near(yack_measure::volume(&swept(&ring, &whole, "f").unwrap()), pi * (192.0 + 16.0 * pi));
+    }
+
+    #[test]
+    fn a_box_round_the_axis_turned_whole_keeps_itself_in_the_union() {
+        // [−5, 5] × [−2, 2] × [0, 4] all the way round z: it holds whole circles about the axis
+        // (radius under 2), so it is no wedge and stays in the union; the sweep is the cylinder
+        // through its far corners, radius √29, 4 tall: 116π.
+        let corner = Frame::new(Point3::new(-5.0, -2.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let b = yack_build::primitive::block(&corner, Vec3::new(10.0, 4.0, 4.0), "b").unwrap();
+        let pi = std::f64::consts::PI;
+        let whole =
+            Motion::Turn { axis_point: Point3::ZERO, axis: Vec3::Z, from: 0.0, to: 2.0 * pi };
+        near(yack_measure::volume(&swept(&b, &whole, "f").unwrap()), 116.0 * pi);
+    }
+
+    /// The names of `b`'s plane faces whose outward normal is `n` and that lie at `offset`
+    /// along it.
+    fn named_at(b: &Brep, n: Vec3, offset: f64) -> Vec<yack_topo::FaceName> {
+        b.face_ids()
+            .filter(|&f| match &b.face(f).surface {
+                yack_geom::Surface::Plane(p) => {
+                    let out = if b.face(f).reversed { -p.frame.z } else { p.frame.z };
+                    out.dot(n) > 1.0 - 1e-9 && (p.frame.origin.dot(n) - offset).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .flat_map(|f| b.face(f).names.iter().cloned())
+            .collect()
+    }
+
+    /// A face's names, by the face of `b` on that plane.
+    fn names_of(b: &Brep, n: Vec3, offset: f64) -> std::collections::BTreeSet<yack_topo::FaceName> {
+        named_at(b, n, offset).into_iter().collect()
+    }
+
+    #[test]
+    fn every_face_of_a_screwed_tetrahedron_is_named() {
+        // The facade's History (crates/yack/tests/history.rs) needs every face named: the box's
+        // own names, or the sweep's. Its contact splits make faces of the cutting tool's; those
+        // are new, so the sweep names them.
+        let corner = Frame::new(Point3::new(3.0, -1.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let mut tet = yack_build::primitive::block(&corner, Vec3::new(2.0, 2.0, 2.0), "t").unwrap();
+        for [a, b, c] in [[-1.0, -1.0, -1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, -1.0]]
+        {
+            let at = Point3::new(4.0 + a / 3.0, b / 3.0, c / 3.0);
+            tet = yack_boolean::split(&tet, at, Vec3::new(a, b, c)).unwrap().1;
+        }
+        let own: std::collections::BTreeSet<_> =
+            tet.face_ids().flat_map(|f| tet.face(f).names.iter().cloned()).collect();
+        let screw = Motion::Screw {
+            axis_point: Point3::ZERO,
+            axis: Vec3::Z,
+            from: 0.0,
+            to: std::f64::consts::PI,
+            rise: Rise::PerTurn(5.0),
+        };
+        let s = swept(&tet, &screw, "f").unwrap();
+        // The facade traces a face to the solid's face by its names, so a name the solid gives
+        // several faces (all four of the tetrahedron's come from one split, `half`) traces to
+        // none: a moved face must not keep such names, but the sweep's.
+        let mut count = std::collections::BTreeMap::new();
+        for f in tet.face_ids() {
+            for n in &tet.face(f).names {
+                *count.entry(n.clone()).or_insert(0) += 1;
+            }
+        }
+        let unmoved = |f| tet.face_ids().any(|g| tet.face(g).surface == s.face(f).surface);
+        for f in s.face_ids() {
+            let names = &s.face(f).names;
+            assert!(
+                names.iter().any(|n| own.contains(n) || n.feature == "f"),
+                "face {f:?} named {names:?}"
+            );
+            let shared = names.iter().any(|n| count.get(n).is_some_and(|&k| k > 1));
+            assert!(unmoved(f) || !shared, "moved face {f:?} keeps the shared {names:?}");
+        }
+    }
+
+    #[test]
+    fn moved_faces_keep_their_names_and_swept_sides_are_new() {
+        // The public contract (crates/yack/tests/held.rs): a 4 mm box slid by (3, 2, 0) keeps
+        // its face names on its moved faces (the far x = 7 wall is its x_max); the sides its
+        // edges sweep are new (the feature's `side`), with none of the box's names.
+        let corner = Frame::WORLD;
+        let b = yack_build::primitive::block(&corner, Vec3::new(4.0, 4.0, 4.0), "box").unwrap();
+        let x_max = names_of(&b, Vec3::X, 4.0);
+        let y_max = names_of(&b, Vec3::Y, 4.0);
+        let x_min = names_of(&b, -Vec3::X, 0.0);
+        assert!(!x_max.is_empty() && !y_max.is_empty() && !x_min.is_empty());
+        let has =
+            |s: &Brep, n: Vec3, at: f64, want: &std::collections::BTreeSet<yack_topo::FaceName>| {
+                let got = names_of(s, n, at);
+                assert!(want.is_subset(&got), "{want:?} not in {got:?} at {at} along {n:?}");
+            };
+        let s = swept(&b, &Motion::Slide { by: Vec3::new(3.0, 2.0, 0.0) }, "f").unwrap();
+        has(&s, Vec3::X, 7.0, &x_max);
+        has(&s, Vec3::Y, 6.0, &y_max);
+        has(&s, -Vec3::X, 0.0, &x_min);
+        // the side the edge (4, 0) swept to (7, 2): its outward normal (2, −3, 0)/√13
+        let n = Vec3::new(2.0, -3.0, 0.0).unit().unwrap();
+        let side = names_of(&s, n, Vec3::new(4.0, 0.0, 0.0).dot(n));
+        assert!(!side.is_empty() && side.iter().all(|f| f.feature == "f"), "{side:?}");
+        // a slide then a slide: the far x = 7 wall is still x_max
+        let legs = [
+            Motion::Slide { by: Vec3::new(3.0, 0.0, 0.0) },
+            Motion::Slide { by: Vec3::new(0.0, 2.0, 0.0) },
+        ];
+        let l = crate::legs::swept_legs(&b, &legs, "f").unwrap();
+        has(&l, Vec3::X, 7.0, &x_max);
+        // a quarter turn about z (the box's edge): y_max ends on the plane x = −4, facing −x, the
+        // outer wall of the last quarter
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let turn = Motion::Turn { axis_point: Point3::ZERO, axis: Vec3::Z, from: 0.0, to: quarter };
+        has(&swept(&b, &turn, "f").unwrap(), -Vec3::X, 4.0, &y_max);
+        // a rod (r 2, 3 tall about z) screwed half a turn along its own axis rising 1 a radian:
+        // its top ends at z = 3 + π and keeps its name
+        let rod = yack_build::primitive::cylinder(&Frame::WORLD, 2.0, 3.0, "rod").unwrap();
+        let top = names_of(&rod, Vec3::Z, 3.0);
+        assert!(!top.is_empty());
+        let pi = std::f64::consts::PI;
+        let screw = Motion::Screw {
+            axis_point: Point3::ZERO,
+            axis: Vec3::Z,
+            from: 0.0,
+            to: pi,
+            rise: Rise::PerRadian(1.0),
+        };
+        has(&swept(&rod, &screw, "f").unwrap(), Vec3::Z, 3.0 + pi, &top);
     }
 
     #[test]

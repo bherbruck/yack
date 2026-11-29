@@ -1264,6 +1264,44 @@ pub fn edge_at(b: &Brep, p: Point3) -> Option<(crate::topo::EdgeId, f64)> {
         })
 }
 
+/// Two normals this close (unit-vector difference) are one: the tangent tolerance.
+const AGREE: f64 = 1e-6; // tol: TANGENT as a literal, kept bit-for-bit
+
+/// How far a surface's normal can turn over the stretch between where `p` lies on a face and the
+/// joint `p` is at. A face holds `p` within `within` of its outline, so the joint is at most `reach`
+/// (that and `p`'s distance from the surface) along the surface from where the normal is read, and
+/// a surface turns its normal by at most its largest principal curvature times the distance along
+/// it. A bound is certified for each analytic kind from its own radii; a kind whose curvature is
+/// not bounded here (a spline, an extrusion, a revolution, a ruled surface, a cone near its apex)
+/// turns by nothing, as the rule was before.
+///
+/// The bound is small: `within` is the pick distance (1e-6 mm), so the slack is at most that times
+/// the curvature, 1e-5 radian at the smallest radius the kernel resolves (0.1 mm,
+/// `tol::RESOLVED`) and 1e-6 at a millimetre. A crease of any feature of resolved size turns the
+/// normal by far more (a draft or a blend's end meets its neighbour at about 1e-3 radian or more),
+/// so no real crease can fall under it; flat faces and faces of kinds not bounded here get none.
+fn turning(s: &Surface, near: Vec2, reach: f64) -> f64 {
+    let curvature = match s {
+        Surface::Plane(_) => 0.0,
+        Surface::Cylinder(c) => 1.0 / c.radius,
+        Surface::Sphere(c) => 1.0 / c.radius,
+        // A ring torus: the tube's own curvature, and a circle about the axis at the tube's
+        // nearest radius from it, whose normal curvature is at most 1 / (major − minor).
+        Surface::Torus(t) if t.major > t.minor => (1.0 / t.minor).max(1.0 / (t.major - t.minor)),
+        // A cone: its circles' curvature, 1 / radius from the axis, its generators straight.
+        Surface::Cone(c) => {
+            let local = c.frame.to_local(s.eval(near.x, near.y));
+            let radius = local.x.hypot(local.y) - reach;
+            if radius <= 0.0 {
+                return 0.0;
+            }
+            1.0 / radius
+        }
+        _ => return 0.0,
+    };
+    if curvature.is_finite() { curvature * reach } else { 0.0 }
+}
+
 /// The outward normal of the boundary at `p`, a point on it: every face holding `p`, within
 /// `within`, gives its normal, and where they agree (a face's inside, or a smooth seam such as a
 /// fillet's) that is it; at a crease, where they do not, there is none.
@@ -1295,25 +1333,28 @@ impl<'a> Outlines<'a> {
     /// As [`normal_at`].
     pub fn normal_at(&self, p: Point3, within: f64) -> Option<Vec3> {
         let b = self.b;
-        let found: Vec<Vec3> = self
+        // Each face that holds `p`: its normal there, and how far that normal may turn between the
+        // face's surface where it holds `p` and the joint `p` is at (see [`turning`]).
+        let found: Vec<(Vec3, f64)> = self
             .faces
             .iter()
             .filter_map(|held| {
                 let face = b.face(held.0);
                 let s = &face.surface;
                 let near = s.project(p);
-                if s.eval(near.x, near.y).dist(p) > within {
+                let off = s.eval(near.x, near.y).dist(p);
+                if off > within {
                     return None;
                 }
                 let uv = self.on_face(held, p, within)?;
                 let n = s.normal(uv.x, uv.y);
-                Some(if face.reversed { -n } else { n })
+                Some((if face.reversed { -n } else { n }, turning(s, near, off + within)))
             })
             .collect();
-        let first = *found.first()?;
+        let &(first, first_turn) = found.first()?;
         found
             .iter()
-            .all(|n| (*n - first).norm() <= 1e-6)
+            .all(|&(n, turn)| (n - first).norm() <= AGREE + turn + first_turn)
             .then_some(first)
     }
 

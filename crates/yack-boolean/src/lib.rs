@@ -49,6 +49,7 @@ mod bounds;
 mod cut;
 mod meet;
 mod near;
+pub mod pieces;
 mod plane;
 mod same;
 mod section;

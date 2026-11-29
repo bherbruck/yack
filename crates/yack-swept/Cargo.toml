@@ -14,7 +14,9 @@ yack-boolean = { path = "../yack-boolean" }
 yack-build = { path = "../yack-build" }
 yack-check = { path = "../yack-check" }
 yack-geom = { path = "../yack-geom" }
+yack-intersect = { path = "../yack-intersect" }
 yack-math = { path = "../yack-math" }
+yack-numeric = { path = "../yack-numeric" }
 yack-tol = { path = "../yack-tol" }
 yack-topo = { path = "../yack-topo" }
 

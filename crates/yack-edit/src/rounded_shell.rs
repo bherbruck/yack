@@ -58,6 +58,9 @@ pub fn shell_rounded(s: &Brep, open: &[FaceId], thickness: f64, feature: &str) -
     if let Some(sealed) = sealed_ball(s, open, thickness, feature) {
         return sealed;
     }
+    if let Some(merged) = bores_through_walls(s, open, thickness, feature) {
+        return merged;
+    }
     // The walls moved in, the open faces moved out so the cavity runs out through them.
     let move_of = |f: FaceId, open: &[FaceId]| if open.contains(&f) { thickness } else { -thickness };
     let by: BTreeMap<FaceId, f64> = s.face_ids().map(|f| (f, move_of(f, open))).collect();
@@ -95,7 +98,11 @@ pub fn shell_rounded(s: &Brep, open: &[FaceId], thickness: f64, feature: &str) -
         return Ok(s.clone());
     }
     let walls: Vec<FaceId> = base.face_ids().filter(|f| !open.contains(f)).collect();
-    if topo::local::radius_collapses(&base, Some(&walls), thickness, true) {
+    // Straight rounds between plane faces that the walls move past close in the face move itself:
+    // their neighbours, moved, run on until they meet sharp, as the rounds' sharp edges would.
+    let closing = straight_rounds_closing(&base, &walls, thickness);
+    let collapses = |f: &FaceId| topo::local::radius_collapses(&base, Some(&[*f]), thickness, true);
+    if walls.iter().filter(|f| collapses(f)).any(|f| !closing.contains(f)) {
         return Err(Error::Unsupported(
             "a rounded shell past a round face's radius (a round that does not vanish cleanly)".into(),
         ));
@@ -109,17 +116,27 @@ pub fn shell_rounded(s: &Brep, open: &[FaceId], thickness: f64, feature: &str) -
     // vanish, and the cavity is no longer the moved faces with their concave edges rounded: the
     // erosion bulges round the corners whose walls went (bench shell/dumbbell-neck-filled), which
     // this construction cannot make. Only a move that keeps every face is built here.
-    if !crate::same_topology(&base, &moved) {
-        return Err(Error::Unsupported(
-            "a rounded shell whose moved walls cross or vanish (the cavity's rounds are not the moved solid's)".into(),
-        ));
-    }
-    // The move kept the topology and with it the ids: each cavity face offsets the face of `base`
-    // with its id, which is the face `of` names in `s`.
+    // Where straight rounds closed, the moved solid is `base` less exactly those faces: each of its
+    // faces offsets a distinct face of `base`, and the faces of `base` so offset are all but the
+    // rounds. Any other loss of faces is a crossing.
+    let source: BTreeMap<FaceId, FaceId> = if crate::same_topology(&base, &moved) {
+        moved.face_ids().map(|f| (f, f)).collect()
+    } else {
+        let found = crate::offsets_of(&base, &moved, &by);
+        let hit: BTreeSet<FaceId> = found.values().copied().collect();
+        let kept: BTreeSet<FaceId> = base.face_ids().filter(|f| !closing.contains(f)).collect();
+        if closing.is_empty() || found.len() != moved.face_ids().count() || hit.len() != found.len() || hit != kept {
+            return Err(Error::Unsupported(
+                "a rounded shell whose moved walls cross or vanish (the cavity's rounds are not the moved solid's)".into(),
+            ));
+        }
+        found
+    };
+    // Each cavity face offsets the face `source` gives of `base`, which is the face `of` names in `s`.
     let mut moved = moved;
     for f in moved.face_ids().collect::<Vec<_>>() {
         let mut names: BTreeSet<FaceName> = std::iter::once(inner.clone()).collect();
-        if let Some(old) = of.get(&f) {
+        if let Some(old) = source.get(&f).and_then(|g| of.get(g)) {
             names.insert(FaceName::new(feature, format!("inner_f{}", old.index())));
         }
         moved.set_face_names(f, names);
@@ -143,6 +160,135 @@ pub fn shell_rounded(s: &Brep, open: &[FaceId], thickness: f64, feature: &str) -
         }
     }
     boolean::difference(s, &cavity)
+}
+
+/// A convex polyhedron with straight bores right through it, where the tube a bore's wall leaves
+/// (the bore grown by `t`) runs past a side wall moved `t` in: that moved wall is split in two by
+/// the tube and the bore's arc beyond it is no part of the cavity, which the face move cannot make.
+/// The points of a solid with a hole farther than `t` from its walls are the points of the solid
+/// without the hole farther than `t` from its walls, less those within `t` of the hole's wall; inside
+/// the solid, the bore being straight and right through, those are the bore grown by `t`. So the
+/// cavity is the filled solid's (its walls moved in, its open faces out) less each bore grown by
+/// `t`. Cavity faces are `<feature>.inner` and `<feature>.inner_f<k>` for the face `k` of `s` each
+/// offsets. `None` unless every precondition holds and some tube runs past a moved wall.
+fn bores_through_walls(s: &Brep, open: &[FaceId], t: f64, feature: &str) -> Option<Result<Brep>> {
+    use crate::geom::Curve;
+    // The bores: concave cylinders whose edges are whole circles about their axis (and the seam),
+    // each circle on a plane square to the axis; every other face a plane.
+    let mut bores: Vec<(FaceId, Point3, Vec3, f64)> = Vec::new();
+    for f in s.face_ids() {
+        match &s.face(f).surface {
+            Surface::Plane(_) => {}
+            Surface::Cylinder(c) if s.face(f).reversed && !open.contains(&f) => {
+                let axis = c.frame.z;
+                let mut ends = 0;
+                for &lp in &s.face(f).loops {
+                    for &co in &s.lp(lp).coedges {
+                        let e = s.coedge(co).edge;
+                        let uses: Vec<FaceId> = s.edge_uses(e).iter().map(|&u| s.coedge_face(u)).collect();
+                        if uses.iter().all(|&g| g == f) {
+                            continue; // the seam
+                        }
+                        let edge = s.edge(e);
+                        let Some(Curve::Circle(circle)) = &edge.curve else { return None };
+                        let whole = ((edge.range.1 - edge.range.0).abs() - std::f64::consts::TAU).abs() <= tol::LINEAR;
+                        let d = circle.frame.origin - c.frame.origin;
+                        let on_axis = (d - axis * d.dot(axis)).norm() <= tol::LINEAR;
+                        let square_planes = uses.iter().filter(|&&g| g != f).all(|&g| {
+                            plane_of(s, g).is_ok_and(|(_, n)| n.cross(axis).norm() <= tol::ANGULAR)
+                        });
+                        if !whole || !on_axis || !square_planes || (circle.radius - c.radius).abs() > tol::LINEAR {
+                            return None;
+                        }
+                        ends += 1;
+                    }
+                }
+                if ends != 2 {
+                    return None;
+                }
+                bores.push((f, c.frame.origin, axis, c.radius));
+            }
+            _ => return None,
+        }
+    }
+    if bores.is_empty() {
+        return None;
+    }
+    // Some bore's tube runs past a side wall (a plane along its axis) moved in.
+    let crosses = |&(_, o, axis, r): &(FaceId, Point3, Vec3, f64)| {
+        s.face_ids().filter(|g| !open.contains(g)).any(|g| {
+            plane_of(s, g).is_ok_and(|(p, n)| n.dot(axis).abs() <= tol::ANGULAR && (p - o).dot(n) - t < r + t - tol::LINEAR)
+        })
+    };
+    if !bores.iter().any(crosses) {
+        return None;
+    }
+    let by_s: BTreeMap<FaceId, f64> = s.face_ids().map(|f| (f, if open.contains(&f) { t } else { -t })).collect();
+    Some((|| {
+        let holes: Vec<FaceId> = bores.iter().map(|b| b.0).collect();
+        let filled = crate::delete_faces(s, &holes).map_err(declined)?;
+        let all_planes = filled.face_ids().all(|f| matches!(filled.face(f).surface, Surface::Plane(_)));
+        if !all_planes || !crate::concave_edges(&filled).is_empty() || filled.face_ids().count() + holes.len() != s.face_ids().count() {
+            return Err(Error::Unsupported("a rounded shell of a bored solid that is not a convex polyhedron filled".into()));
+        }
+        // Each face of the filled solid lies on a face of `s` (healed over its hole), open or not.
+        let open_planes: Vec<(Point3, Vec3)> = open.iter().filter_map(|&f| plane_of(s, f).ok()).collect();
+        let mut by: BTreeMap<FaceId, f64> = BTreeMap::new();
+        for f in filled.face_ids() {
+            let (p, n) = plane_of(&filled, f).map_err(declined)?;
+            let is_open = open_planes.iter().any(|&(q, m)| m.dot(n) > 1.0 - tol::ANGULAR && (p - q).dot(m).abs() <= tol::LINEAR);
+            by.insert(f, if is_open { t } else { -t });
+        }
+        let moved = crate::offset_faces(&filled, &by).map_err(declined)?;
+        if !crate::same_topology(&filled, &moved) {
+            return Err(Error::Unsupported("a rounded shell of a bored solid whose filled walls cross".into()));
+        }
+        // Each bore grown by `t`, long enough to pass through the cavity at both ends.
+        let mut tubes = Vec::new();
+        for &(_, o, axis, r) in &bores {
+            let span = s.vertex_ids().map(|v| (s.vertex(v).point - o).norm()).fold(0.0_f64, f64::max);
+            let reach = 2.0 * span + 4.0 * t;
+            let hint = if axis.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+            let frame = crate::math::Frame::new(o - axis * (span + 2.0 * t), axis, hint)?;
+            tubes.push(yack_build::primitive::cylinder(&frame, r + t, reach, feature).map_err(declined)?);
+        }
+        let mut cavity = boolean::difference_all(&moved, &tubes.iter().collect::<Vec<_>>())?;
+        let from = crate::offsets_of(s, &cavity, &by_s);
+        let inner = FaceName::new(feature, FaceName::INNER);
+        for f in cavity.face_ids().collect::<Vec<_>>() {
+            let mut names: BTreeSet<FaceName> = std::iter::once(inner.clone()).collect();
+            if let Some(src) = from.get(&f) {
+                names.insert(FaceName::new(feature, format!("inner_f{}", src.index())));
+            }
+            cavity.set_face_names(f, names);
+        }
+        boolean::difference(s, &cavity)
+    })())
+}
+
+/// The faces among `walls` that a wall of `t` closes, when every one is a straight round: a convex
+/// cylinder of radius at most `t` whose edges all meet plane faces. Empty where none closes, or
+/// where any closing face is of another kind.
+fn straight_rounds_closing(b: &Brep, walls: &[FaceId], t: f64) -> Vec<FaceId> {
+    let closing: Vec<FaceId> = walls
+        .iter()
+        .copied()
+        .filter(|&f| topo::local::radius_collapses(b, Some(&[f]), t, true))
+        .collect();
+    let straight = |f: FaceId| {
+        matches!(b.face(f).surface, Surface::Cylinder(_))
+            && !b.face(f).reversed
+            && b.face(f).loops.iter().all(|&lp| {
+                b.lp(lp).coedges.iter().all(|&c| {
+                    let e = b.coedge(c).edge;
+                    b.edge_uses(e)
+                        .iter()
+                        .map(|&u| b.coedge_face(u))
+                        .all(|g| g == f || matches!(b.face(g).surface, Surface::Plane(_)))
+                })
+            })
+    };
+    if closing.iter().all(|&f| straight(f)) { closing } else { Vec::new() }
 }
 
 /// How deep the cavity of a convex polyhedron `s` shelled by `t` (open through `open`) is: the
@@ -440,6 +586,61 @@ mod tests {
         assert!(crate::cone_cavity::cavity_vanishes(&frustum, &open, 3.0));
         assert!(!crate::cone_cavity::cavity_vanishes(&frustum, &open, 2.9));
         assert!(!crate::cone_cavity::cavity_vanishes(&frustum, &open, 2.0));
+    }
+
+    #[test]
+    fn straight_rounds_the_wall_moves_past_close_sharp() {
+        // The block 20 × 14 × 10 with its four vertical edges rounded to 2, open at its top, walls
+        // 3 thick: the rounds (radius 2 < 3) close, the side walls moved in meet sharp, and the
+        // cavity is the box [3, 17] × [3, 11] × [3, 10]. The block's section is 280 less four
+        // corners of 4 − π, so V = 10(264 + 4π) − 14·8·7 = 1856 + 40π.
+        let block = prism(&[[0.0, 0.0], [20.0, 0.0], [20.0, 14.0], [0.0, 14.0]], 10.0);
+        let upright: Vec<_> = crate::convex_edges(&block)
+            .unwrap()
+            .into_iter()
+            .filter(|&e| {
+                let (a, b) = (block.edge(e).start, block.edge(e).end);
+                let (p, q) = (block.vertex(a).point, block.vertex(b).point);
+                (p.x - q.x).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9
+            })
+            .collect();
+        assert_eq!(upright.len(), 4);
+        let rounded = blend::fillet_edges(&block, &upright, 2.0, "r").unwrap();
+        let out = shell_rounded(&rounded, &[top(&rounded, 10.0)], 3.0, "s").unwrap();
+        close(measure::volume(&out), 1856.0 + 40.0 * PI);
+        assert!(crate::check::check(&out).is_empty());
+        assert!(out.face_ids().all(|f| !out.face(f).names.is_empty()));
+        // Walls 1.5 thick leave the rounds (radius 0.5 in the cavity): the cavity is the section
+        // 17 × 11 less four corners of 0.25(4 − π), 8.5 deep.
+        let thin = shell_rounded(&rounded, &[top(&rounded, 10.0)], 1.5, "s").unwrap();
+        close(measure::volume(&thin), 10.0 * (264.0 + 4.0 * PI) - 8.5 * (187.0 - (4.0 - PI) * 0.25));
+    }
+
+    #[test]
+    fn a_bore_whose_tube_runs_into_a_wall_merges_with_it() {
+        // The block 20 × 20 × 10 bored right through by a hole of radius 3 about x = 15.5, y = 10,
+        // open at its top, walls 1 thick. The bore grown by 1 (radius 4) reaches x = 19.5, past the
+        // side wall moved in to x = 19: the cavity is [1, 19]² × [1, 10] outside that cylinder. In
+        // the section the cylinder loses the segment beyond x = 19, 3.5 from its axis:
+        // seg = 16·acos(7/8) − 3.5·√(16 − 3.5²). V = 10(400 − 9π) − 9(324 − (16π − seg)).
+        let at = |x: f64, y: f64, z: f64| Frame::new(Vec3::new(x, y, z), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let block = crate::primitive::block(&Frame::WORLD, Vec3::new(20.0, 20.0, 10.0), "b").unwrap();
+        let bored = |x: f64| {
+            let bore = crate::primitive::cylinder(&at(x, 10.0, -1.0), 3.0, 12.0, "h").unwrap();
+            boolean::difference(&block, &bore).unwrap()
+        };
+        let b = bored(15.5);
+        let out = shell_rounded(&b, &[top(&b, 10.0)], 1.0, "s").unwrap();
+        let seg = 16.0 * (7.0f64 / 8.0).acos() - 3.5 * (16.0f64 - 12.25).sqrt();
+        close(measure::volume(&out), 10.0 * (400.0 - 9.0 * PI) - 9.0 * (324.0 - (16.0 * PI - seg)));
+        assert!(crate::check::check(&out).is_empty());
+        let inner = FaceName::new("s", FaceName::INNER);
+        let cavity: Vec<FaceId> = out.face_ids().filter(|&f| out.face(f).names.contains(&inner)).collect();
+        assert!(!cavity.is_empty());
+        assert!(cavity.iter().all(|&f| out.face(f).names.iter().any(|n| n.face.starts_with("inner_f"))));
+        // A bore at the middle: its tube (radius 4) stays clear of the walls moved in; not this case.
+        let middle = bored(10.0);
+        assert!(bores_through_walls(&middle, &[top(&middle, 10.0)], 1.0, "s").is_none());
     }
 
     #[test]

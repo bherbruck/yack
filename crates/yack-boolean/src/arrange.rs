@@ -182,10 +182,10 @@ fn bend(x: Departure) -> f64 {
 /// `ka` and `kb`. Two whose turns are closer than they bend over their chords are ordered by the
 /// chords of `ab`, both taken at one reach.
 fn turn_order(ka: f64, kb: f64, ab: impl Fn() -> (Departure, Departure)) -> std::cmp::Ordering {
-    if (ka - kb).abs() > DISTINCT_TURN {
+    let (a, b) = ab();
+    if (ka - kb).abs() > DISTINCT_TURN.max(bend(a) + bend(b)) {
         return ka.total_cmp(&kb);
     }
-    let (a, b) = ab();
     let same = |x: f64, y: f64| signed_angle(x - y).abs() <= LAST_BITS;
     if same(ka, kb) && same(a.tangent, b.tangent) && same(a.chord, b.chord) {
         // Of two leaving along one line to the last bit, the further counter-clockwise is met
@@ -367,16 +367,19 @@ pub(crate) fn split(
         let at = nodes.get(arrival.end)?.1;
         let dep = |t: &Trim, r: f64| g.departure(t, r.min(1e300), at);
         let back_trim = arrival.trim.reversed();
-        let own: Vec<(&Half, f64)> = pool
+        let own: Vec<(&Half, f64, f64)> = pool
             .iter()
             .map(|&c| {
                 let out = halves.get(c)?;
                 let r = 0.05 * arrival.length.min(out.length);
-                Some((out, clockwise_turn(dep(&back_trim, r), dep(&out.trim, r))))
+                let leaving = dep(&out.trim, r);
+                Some((out, clockwise_turn(dep(&back_trim, r), leaving), bend(leaving)))
             })
             .collect::<Option<_>>()?;
-        let best = own.into_iter().zip(&pool).min_by(|&((a, ka), _), &((b, kb), _)| {
-            if (ka - kb).abs() > DISTINCT_TURN {
+        let best = own.into_iter().zip(&pool).min_by(|&((a, ka, ba), _), &((b, kb, bb), _)| {
+            // Turns closer than the two trims bend over their chords are a tie, as in `turn_order`: a
+            // fitted curve's tangent is good only to its fit.
+            if (ka - kb).abs() > DISTINCT_TURN.max(ba + bb) {
                 return ka.total_cmp(&kb);
             }
             // Two turning well away from the arrival are ordered between themselves; the
@@ -530,5 +533,18 @@ mod tests {
         let back = dep(0.0, 0.0);
         let along = dep(7e-7, -0.04);
         assert!(clockwise_turn(back, along) < 1e-6);
+    }
+
+    #[test]
+    fn a_fitted_tangent_off_by_more_than_a_micro_radian_yields_to_its_chord() {
+        // Measured at the node of box-screwed-inside-a-rod: the arrival, a straight edge leaving along
+        // 3 pi / 2, and the cut, a marched curve whose tangent is 4.3e-4 rad off its chord's reading
+        // (more than DISTINCT_TURN apart from the edge's by tangent alone, less than it bends over its
+        // chord). The cut is met first turning clockwise.
+        let back = dep(1.5708128, 1.5493831);
+        let edge = dep(1.5 * PI, 1.5 * PI);
+        let cut = dep(4.711962823, 4.733850150);
+        assert_eq!(order(back, cut, edge), Ordering::Less);
+        assert_eq!(order(back, edge, cut), Ordering::Greater);
     }
 }

@@ -172,6 +172,13 @@ pub(crate) fn made_from(engine_name: &str, op: &'static str, r: yack_base::kerne
     made(PROVISIONAL, op, r)
 }
 
+/// A native rung's result, its `Invalid` turned into a decline: the facade has checked every
+/// stated requirement of the call before the ladder, so a kernel's own InvalidInput is a case it
+/// does not build, never the caller's fault, and must not end the ladder.
+pub(crate) fn invalid_declines(op: &'static str, r: Result<Solid>) -> Result<Solid> {
+    r.map_err(|e| if e.kind == ErrorKind::Invalid { Error::new(ErrorKind::Unsupported, op, format!("native declines: {}", e.detail)) } else { e })
+}
+
 /// A springrep result as a solid.
 pub(crate) fn solid(op: &'static str, r: yack_base::kernel::Result<Brep>) -> Result<Solid> {
     r.map(Solid::from_springrep).map_err(|e| error(op, e))

@@ -27,4 +27,5 @@ pub mod nurbs;
 pub mod sewn;
 pub mod drafted;
 pub mod mitered;
+pub mod helix_fit;
 pub mod sweep;

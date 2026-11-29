@@ -105,6 +105,48 @@ fn nurbs_curve(n: &CNurbsCurve) -> Result<SCurve> {
     }
 }
 
+/// How much longer an edge's parameter runs in springrep than in cadrs: a cadrs line is
+/// `o + t·d` with any `d` (its chamfer edges run t over 0..1 with `d = b - a`), springrep's
+/// `origin + t·dir` has `dir` a unit vector (t is arc length), so the edge's t and every pcurve
+/// along it are scaled by |d|. 1 for every other curve, and for a line of no length.
+fn line_scale(c: &CCurve) -> f64 {
+    match c {
+        CCurve::Line { d: dir, .. } => {
+            let n = dir.norm();
+            if n.is_finite() && n > 0.0 { n } else { 1.0 }
+        }
+        _ => 1.0,
+    }
+}
+
+/// A pcurve in the cadrs edge's t as one in springrep's (t scaled by `scale`).
+fn rescaled(pc: PCurve, scale: f64) -> Result<PCurve> {
+    if scale == 1.0 {
+        return Ok(pc);
+    }
+    Ok(match pc {
+        PCurve::Affine { origin, dir } => PCurve::Affine { origin, dir: Vec2::new(dir.x / scale, dir.y / scale) },
+        PCurve::Projected { seed } => PCurve::Projected { seed },
+        PCurve::Fitted { curve } => {
+            let knots = curve.knots().iter().map(|k| k * scale).collect();
+            let c = SNurbsCurve::new(curve.degree(), knots, curve.control_points().to_vec(), curve.weights().map(<[f64]>::to_vec))
+                .map_err(|e| Error::Unsupported(format!("a fitted pcurve would not rescale: {e}")))?;
+            PCurve::Fitted { curve: Box::new(c) }
+        }
+    })
+}
+
+/// An edge's curve in springrep's form: a line's direction made a unit vector (springrep's lines
+/// are arc-length; the edge's t and its pcurves are scaled to match by [`line_scale`]). Only for
+/// edges: a line inside a surface (an extrusion's or a revolution's) keeps its parametrisation,
+/// which the face's pcurves are in.
+fn edge_curve(c: &CCurve) -> Result<SCurve> {
+    match c {
+        CCurve::Line { o, d: dir } => Ok(SCurve::Line(Line { origin: v(*o), dir: d(*dir / line_scale(c)) })),
+        other => curve(other),
+    }
+}
+
 fn curve(c: &CCurve) -> Result<SCurve> {
     let plane = |c: P3, x: V3, y: V3| SFrame { origin: v(c), x: d(x), y: d(y), z: d(x.cross(&y)) };
     Ok(match c {
@@ -529,11 +571,12 @@ fn assemble(
             edges.push(None);
             continue;
         }
-        let range = (e.t[0], e.t[1]);
+        let k = if e.degenerate { 1.0 } else { line_scale(&e.curve) };
+        let range = (e.t[0] * k, e.t[1] * k);
         edges.push(Some(if e.degenerate {
             bb.degenerate_edge(vert(e.v[0])?, range)
         } else {
-            bb.edge(curve(&e.curve)?, range, vert(e.v[0])?, vert(e.v[1])?, held(e.tol, edge_gap.get(i)))
+            bb.edge(edge_curve(&e.curve)?, range, vert(e.v[0])?, vert(e.v[1])?, held(e.tol, edge_gap.get(i)))
         }));
     }
     let mut faces = Vec::with_capacity(body.faces().len());
@@ -567,7 +610,8 @@ fn assemble(
                     let w = uv(x);
                     Vec2::new(w.x - turn, w.y)
                 };
-                let pc = match pcurve(&co.pc, t, co.fwd, fitted && matches!(f.surf, CSurface::Nurbs(_))) {
+                let scale = body.edges().get(co.edge).filter(|e| !e.degenerate).map_or(1.0, |e| line_scale(&e.curve));
+                let pc = match rescaled(pcurve(&co.pc, t, co.fwd, fitted && matches!(f.surf, CSurface::Nurbs(_))), scale)? {
                     PCurve::Affine { origin, dir } => PCurve::Affine { origin: Vec2::new(origin.x - turn, origin.y), dir },
                     PCurve::Projected { seed } => PCurve::Projected { seed: Vec2::new(seed.x - turn, seed.y) },
                     PCurve::Fitted { curve } => shifted(&curve, Vec2::new(-turn, 0.0))?,

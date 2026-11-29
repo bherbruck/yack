@@ -18,5 +18,5 @@ pub fn fillet_edge(s: &Brep, e: EdgeId, face: FaceId, r: f64, feature: &str) -> 
         Some(_) => vec![FaceName::new(feature, "round_0")],
         None => vec![n.clone()],
     });
-    Ok(done)
+    crate::straight_chamfer::cut_a_face(done, feature, "round_0")
 }

@@ -58,6 +58,7 @@ mod turned_chamfer;
 mod variable_round;
 pub mod glue;
 pub mod replace;
+pub mod coons;
 pub mod requirement;
 
 pub use affine::{Affine, affine};

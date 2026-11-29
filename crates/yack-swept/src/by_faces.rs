@@ -37,6 +37,7 @@ use yack_topo::{Brep, FaceName};
 use crate::{Motion, Rise};
 use yack_build::sweep::Helix;
 
+mod contact;
 mod turn;
 
 /// How a face stands to a slide.
@@ -146,6 +147,11 @@ enum How {
 struct Sweep<'a> {
     how: How,
     feature: &'a str,
+    /// The names of the solid as given that each name one face of it: a moved face keeps its own
+    /// only where they are these. A face a contact split made (a cutting tool's names, or none),
+    /// or one whose names other faces share (four faces of one split, say), is new where it ends
+    /// up, named as the sweep's: its History origin is then the sweep's, not an ambiguous face.
+    kept: &'a BTreeSet<FaceName>,
 }
 
 impl Sweep<'_> {
@@ -226,6 +232,16 @@ impl Sweep<'_> {
 
 /// [`crate::swept`] by faces: a slide, or a turn.
 pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> {
+    // A name the facade can trace back to one face of the solid: one no other face carries.
+    let mut count: BTreeMap<FaceName, usize> = BTreeMap::new();
+    for f in body.face_ids() {
+        for n in &body.face(f).names {
+            *count.entry(n.clone()).or_default() += 1;
+        }
+    }
+    let kept: BTreeSet<FaceName> =
+        count.into_iter().filter(|&(_, k)| k == 1).map(|(n, _)| n).collect();
+    let kept = &kept;
     match motion {
         Motion::Slide { by } => {
             let length = by.norm();
@@ -233,7 +249,7 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
                 return Err(Error::InvalidInput(format!("a slide of {length:e} mm moves nothing")));
             }
             let how = How::Slide { by: *by, dir: *by * (1.0 / length) };
-            built(body, &Sweep { how, feature })
+            built(body, &Sweep { how, feature, kept })
         }
         Motion::Turn { axis_point, axis, from, to } => {
             let axis =
@@ -253,7 +269,7 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
             let mut start = body.clone();
             start.transform(&Transform::rotation(*axis_point, axis, a0));
             let how = How::Turn { origin: *axis_point, axis, angle };
-            built(&start, &Sweep { how, feature })
+            built(&start, &Sweep { how, feature, kept })
         }
         Motion::Screw { axis_point, axis, from, to, rise } => {
             let axis =
@@ -296,7 +312,7 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
                 a0,
             )));
             let how = How::Screw { origin: *axis_point, axis, angle: step, rise: per };
-            let sweep = Sweep { how, feature };
+            let sweep = Sweep { how, feature, kept };
             let mut prisms = Vec::new();
             prisms_of(&first, &sweep, &[], &mut prisms).map_err(declined)?;
             let mut all = Vec::new();
@@ -331,11 +347,49 @@ fn built_all(starts: &[Brep], sweep: &Sweep) -> Result<Brep> {
         .iter()
         .try_for_each(|body| prisms_of(body, sweep, &[], &mut prisms))
         .and_then(|()| {
-            let mut all: Vec<&Brep> = starts.iter().collect();
+            // A whole turn's prisms already hold the solid where no circle about the axis lies
+            // wholly inside it; uniting it again only lays its faces on theirs.
+            let mut all: Vec<&Brep> =
+                if sweep.whole() && !prisms.is_empty() && starts.iter().all(|b| wedged(b, sweep)) {
+                    Vec::new()
+                } else {
+                    starts.iter().collect()
+                };
             all.extend(prisms.iter());
             yack_boolean::union_all(&all)
         });
     built.map_err(declined)
+}
+
+/// Whether `body` lies wholly on one side of a plane through the turn's axis, by a box that
+/// certainly holds it (each face's hull box: closed forms and control points, no searched
+/// extremes; a face of revolution or a ruled face, whose box is searched, makes it `false`). Then
+/// no circle about the axis lies wholly inside it, and every point of it is on a circle that
+/// crosses a leading face: what the leading faces sweep in a whole turn holds it.
+fn wedged(body: &Brep, sweep: &Sweep) -> bool {
+    let How::Turn { origin, axis, .. } = sweep.how else {
+        return false;
+    };
+    let mut bb = yack_math::kernel::Aabb::EMPTY;
+    for f in body.face_ids() {
+        if matches!(body.face(f).surface, Surface::Revolution(_) | Surface::Ruled(_)) {
+            return false;
+        }
+        bb.union(&yack_topo::bbox::face_hull_box(body, f));
+    }
+    let centre = bb.center() - origin;
+    let Some(out) = (centre - axis * axis.dot(centre)).unit() else {
+        return false;
+    };
+    (0..8).all(|i| {
+        let pick = |bit: usize, lo: f64, hi: f64| if i & bit == 0 { lo } else { hi };
+        let corner = Point3::new(
+            pick(1, bb.min.x, bb.max.x),
+            pick(2, bb.min.y, bb.max.y),
+            pick(4, bb.min.z, bb.max.z),
+        );
+        (corner - origin).dot(out) > yack_tol::LINEAR
+    })
 }
 
 /// The motion is sound by now: whatever the pieces this builds say against themselves is this
@@ -485,7 +539,8 @@ fn leans(face: &PartFace, parts: &Parts, sweep: &Sweep) -> Result<Stand> {
 /// [`leans`] for a slide along the unit `dir`.
 fn leans_along(face: &PartFace, parts: &Parts, dir: Vec3) -> Result<Stand> {
     let how = How::Slide { by: dir, dir };
-    leans(face, parts, &Sweep { how, feature: "" })
+    let none = BTreeSet::new();
+    leans(face, parts, &Sweep { how, feature: "", kept: &none })
 }
 
 /// How `face` stands to a slide along the unit `dir`: whole, or a decline where it would have to
@@ -771,8 +826,10 @@ fn convex(parts: &Parts) -> Result<bool> {
 
 /// The solid the faces `ks` of `parts` sweep on `sweep`, each leading all over and no two
 /// sweeping into each other: each face where it starts (facing back) and where it ends, and the
-/// side each piece of their boundary sweeps (a piece two of them share sweeps none); named
-/// `start`, `end` and `side` under the sweep's feature.
+/// side each piece of their boundary sweeps (a piece two of them share sweeps none). Where a
+/// face starts and where it ends it keeps its own names (it is that face, moved: the public
+/// contract that a slid box's far wall is still its x_max); the sides its boundary sweeps are
+/// new, named `side` under the sweep's feature.
 fn prism(parts: &Parts, ks: &[usize], sweep: &Sweep) -> Result<Brep> {
     let faces_of: Vec<&PartFace> = ks
         .iter()
@@ -811,6 +868,15 @@ fn prism(parts: &Parts, ks: &[usize], sweep: &Sweep) -> Result<Brep> {
             start_loops.push(start_loop);
             end_loops.push(end_loop);
         }
+        // A face of the solid keeps its names where it starts and ends; a face a contact split
+        // made (its names a cutting tool's, or none) is new, named as the sweep's.
+        let own = |part: &str| {
+            if !face.names.is_empty() && face.names.is_subset(sweep.kept) {
+                face.names.clone()
+            } else {
+                named(part)
+            }
+        };
         // A whole turn ends where it starts: no caps, its sides close on themselves (each meets
         // itself along its piece, its seam).
         if !sweep.whole() {
@@ -818,14 +884,14 @@ fn prism(parts: &Parts, ks: &[usize], sweep: &Sweep) -> Result<Brep> {
                 surface: face.surface.clone(),
                 reversed: !face.reversed,
                 loops: start_loops,
-                names: named(FaceName::START),
+                names: own(FaceName::START),
                 shell: 0,
             });
             faces.push(PartFace {
                 surface: face.surface.transformed(&p.moved),
                 reversed: face.reversed,
                 loops: end_loops,
-                names: named(FaceName::END),
+                names: own(FaceName::END),
                 shell: 0,
             });
         }
@@ -985,7 +1051,9 @@ mod tests {
 
     /// Every prism a slide makes passes the checker on its own, before any union.
     fn prisms_check(body: &Brep, by: Vec3) {
-        let sweep = Sweep { how: How::Slide { by, dir: by.unit().unwrap() }, feature: "f" };
+        let none = BTreeSet::new();
+        let sweep =
+            Sweep { how: How::Slide { by, dir: by.unit().unwrap() }, feature: "f", kept: &none };
         let mut prisms = Vec::new();
         prisms_of(body, &sweep, &[], &mut prisms).unwrap();
         assert!(!prisms.is_empty());
@@ -1002,7 +1070,8 @@ mod tests {
             yack_build::primitive::block(&Frame::WORLD, Vec3::new(10.0, 10.0, 10.0), "b").unwrap();
         let how = How::Turn { origin: Point3::ZERO, axis: Vec3::Z, angle: 1.0 };
         let mut prisms = Vec::new();
-        prisms_of(&b, &Sweep { how, feature: "f" }, &[], &mut prisms).unwrap();
+        prisms_of(&b, &Sweep { how, feature: "f", kept: &BTreeSet::new() }, &[], &mut prisms)
+            .unwrap();
         assert!(!prisms.is_empty());
         for p in &prisms {
             assert!(yack_check::check(p).is_empty(), "{:?}", yack_check::check(p));
@@ -1017,7 +1086,8 @@ mod tests {
         let ball = yack_build::primitive::sphere(&frame, 2.0, "ball").unwrap();
         let how = How::Turn { origin: Point3::ZERO, axis: Vec3::Z, angle: 1.0 };
         let mut prisms = Vec::new();
-        prisms_of(&ball, &Sweep { how, feature: "f" }, &[], &mut prisms).unwrap();
+        prisms_of(&ball, &Sweep { how, feature: "f", kept: &BTreeSet::new() }, &[], &mut prisms)
+            .unwrap();
         let kinds: Vec<_> =
             prisms.iter().flat_map(|p| p.face_ids().map(|f| p.face(f).surface.kind())).collect();
         assert!(kinds.contains(&"torus"), "{kinds:?}");

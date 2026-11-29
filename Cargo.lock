@@ -448,8 +448,10 @@ dependencies = [
  "yack-build",
  "yack-check",
  "yack-geom",
+ "yack-intersect",
  "yack-math",
  "yack-measure",
+ "yack-numeric",
  "yack-tol",
  "yack-topo",
 ]

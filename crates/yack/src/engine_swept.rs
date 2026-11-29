@@ -3,11 +3,26 @@ use crate::engine;
 use crate::input::{LeadKind, MotionKind};
 use crate::{Error, ErrorKind, Motion, Result, Solid};
 
-/// `s` swept along `m` by yack-swept: a slide, a turn or a screw. A motion it does not build
-/// yet (along a path, one after another, several at once) is a decline.
+/// `s` swept along `m` by yack-swept: a slide, a turn or a screw, or legs of those one after
+/// another (yack-swept works out each leg's starting pose). A motion it does not build yet (along
+/// a path, several at once, or legs including one of those) is a decline.
 pub(crate) fn swept(s: &Solid, m: &Motion) -> Result<Solid> {
     let op = "swept";
-    let motion = match &m.0 {
+    // faces the motion makes carry this op's feature (`end`, `side`; `start` if one survives)
+    let feature = engine::feature();
+    let built = match &m.0 {
+        MotionKind::Then(legs) => {
+            let legs = legs.iter().map(|l| leg(op, &l.0)).collect::<Result<Vec<_>>>()?;
+            yack_swept::legs::swept_legs(s.need(op)?, &legs, &feature)
+        }
+        other => yack_swept::swept(s.need(op)?, &leg(op, other)?, &feature),
+    };
+    engine::made(&feature, op, built)
+}
+
+/// One slide, turn or screw as yack-swept's; anything else declines.
+fn leg(op: &'static str, m: &MotionKind) -> Result<yack_swept::Motion> {
+    Ok(match m {
         MotionKind::Slide { by } => yack_swept::Motion::Slide { by: engine::v3(*by) },
         MotionKind::Turn { axis_point, axis, from, to } => yack_swept::Motion::Turn {
             axis_point: engine::p3(*axis_point),
@@ -27,14 +42,7 @@ pub(crate) fn swept(s: &Solid, m: &Motion) -> Result<Solid> {
             },
         },
         MotionKind::Along { .. } | MotionKind::Then(_) | MotionKind::Together(_) => {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                op,
-                "this motion is not built natively yet",
-            ));
+            return Err(Error::new(ErrorKind::Unsupported, op, "this motion is not built natively yet"));
         }
-    };
-    // faces the motion makes carry this op's feature (`end`, `side`; `start` if one survives)
-    let feature = engine::feature();
-    engine::made(&feature, op, yack_swept::swept(s.need(op)?, &motion, &feature))
+    })
 }
