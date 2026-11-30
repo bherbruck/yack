@@ -91,4 +91,18 @@ mod tests {
             Err(e) => eprintln!("TUMBLE half-turn refused: {e:?}"),
         }
     }
+
+    /// brep-bench's swept/tumbling-cube: a cube 1.2 on a side at (2.4, -0.6, 1.4), a roll of -18.75 to 18.75 degrees about the upright line
+    /// through (2, 0, 0) at once with a tumble of 75 to -75 degrees about the x line through (0, 0.5, 0.5). Planes only. Its volume is w-h5's numerical oracle
+    /// (scripts/w-h5-oracle/tumble/cube.py, 11.10 +- 0.03); only the verdict is printed until it answers.
+    #[test]
+    fn the_tumbling_cube_verdict() {
+        let cube = yack_build::primitive::block(&Frame::WORLD.translated(Vec3::new(2.4, -0.6, 1.4)), Vec3::new(1.2, 1.2, 1.2), "c").unwrap();
+        let roll = Motion::Turn { axis_point: Point3::new(2.0, 0.0, 0.0), axis: Vec3::Z, from: -18.75f64.to_radians(), to: 18.75f64.to_radians() };
+        let tumble = Motion::Turn { axis_point: Point3::new(0.0, 0.5, 0.5), axis: Vec3::X, from: 75f64.to_radians(), to: -75f64.to_radians() };
+        match crate::swept(&cube, &Motion::Together(vec![roll, tumble]), "t") {
+            Ok(s) => eprintln!("TUMBLE cube answered: volume {}", yack_measure::volume(&s)),
+            Err(e) => eprintln!("TUMBLE cube refused: {}", format!("{e:?}").chars().take(600).collect::<String>()),
+        }
+    }
 }

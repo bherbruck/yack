@@ -756,4 +756,23 @@ mod tests {
         let want = std::f64::consts::FRAC_PI_2;
         assert!((v - want).abs() < 1e-6, "volume {v}, want {want}");
     }
+
+    /// Probe (prints the verdict only): the refusal, if any, of the whole assembly of the tumbling cube (brep-bench's
+    /// swept/tumbling-cube: a roll about the upright line through (2, 0, 0) with a tumble about the x line through (0, 0.5, 0.5), at once).
+    #[test]
+    fn probe_the_tumbling_cubes_whole_assembly() {
+        let cube = primitive::block(&Frame::WORLD.translated(Vec3::new(2.4, -0.6, 1.4)), Vec3::new(1.2, 1.2, 1.2), "c").unwrap();
+        let roll = Motion::Turn { origin: Vec3::new(2.0, 0.0, 0.0), axis: Vec3::new(0.0, 0.0, 1.0), from: (-18.75f64).to_radians(), to: 18.75f64.to_radians() };
+        let tumble = Motion::Turn { origin: Vec3::new(0.0, 0.5, 0.5), axis: Vec3::new(1.0, 0.0, 0.0), from: 75f64.to_radians(), to: (-75f64).to_radians() };
+        let motion = Motion::Then(Box::new(roll), Box::new(tumble));
+        let held_at = |tau: f64| cube.face_ids().any(|f| held(&cube, &motion, f, tau));
+        let span = Span { at: (0.0, 1.0), held: (held_at(0.0), held_at(1.0)) };
+        let mut ctx = Ctx::new(&cube, &motion, span).unwrap();
+        ctx.laterals("s").unwrap();
+        let folds = ctx.sides.iter().any(|s| s.whole && s.folds);
+        match ctx.assemble(None) {
+            Ok(b) => eprintln!("PROBE whole assembly answered (folds {folds}): volume {}", yack_measure::volume(&b)),
+            Err(e) => eprintln!("PROBE whole assembly refused (folds {folds}): {}", format!("{e:?}").chars().take(2500).collect::<String>()),
+        }
+    }
 }

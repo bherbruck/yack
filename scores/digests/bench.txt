@@ -1,5 +1,5 @@
-# Solid::digest() per result (cargo xtask digest); tree f61e092+af165eb4
-# reason: M4: vertex split of marched cuts on both surfaces, coil-spring twin, horn torus and NURBS cone native, Together facade mapping, bridge clippy clean (snapshot 41)
+# Solid::digest() per result (cargo xtask digest); tree f62e15e+a88846ca
+# reason: M4: square-bar marched edge tolerance, wrapped-piece distance, exact-tangent sheet fit, planar key along-path native first (snapshot 42)
 boolean/box-minus-through-cylinder a383360aa7cad335c1244b4fd0f92fecf2e3d5223cb2ca561f8e01868942566e
 boolean/boxes-common 6ca20909349786779d9a0e4c4be4544baf4933abea25fa93b059c8e87d5ef91d
 boolean/boxes-cut 73fe72cd0177fde9fe6237ddcb2f3ba0e951e5218eb4576198cd4bfd058b6c68
@@ -391,7 +391,7 @@ swept/frustum-screwed-across-ring-sector 3430301815797ba39beaa41d075cfe178ff8002
 swept/half-drum-swung-partway-into-ring-sector e85ebf074586518d7cd6bd23b1a246952435d57323d0364ccfebcb7204a7d30a
 swept/helicon-face-gear-hobbed-by-its-worm 16452841f8bd36b1ed5500aa1a9df6949c61459334da94eba6b8942c72b77df7
 swept/hypoid-gear-cut-by-its-pinion f9266e8b15f30421ec67754a9f4ccc4d00f9fb8a4d4fd179c8e037333696462e
-swept/key-carried-along-a-spline 42f4fe60eff34f60093d3db80f39fc0275955096e87edd5b70f2a0f69ef938b4
+swept/key-carried-along-a-spline 2245b687e3f9f50917cd2be42af759346789c6f5d727cb43aa800be0bb42c180
 swept/pin-swung-through-ring-sector 16d32236f5d9c221a50f6d8ec14c947e59353369ff97a43fe070efb7629921ea
 swept/plus-cut-wheel d0d122262cf67b668d6481179a4a4c31a7d7f328e4b0a9dacf3018b88dd3d47e
 swept/rack-cut-tooth-space 72c5278eb9d26600c4d2e32347eaf88a68274b3baa8a770a04f249e1966c6026
@@ -412,7 +412,7 @@ swept/square-bar-screwed-partway-up-rod bee00e3edf64c675ba9ea1a00ff7438d21a9b3f0
 swept/square-bar-screwed-through-rod c87402e6e48f3c375516d4aba2938ea0ae2018402cdaa93943ce67e98d16f38e
 swept/square-on-a-planet-carrier 62812dbdec54fb791e1d167f32d5247f6eb5d122d63418b9dae807c4a7fbbbca
 swept/square-thread-at-a-growing-lead f41f9c748e683aa8659358ac4bef414608d4afc82b31d72a62d9cae6696d5d03
-swept/square-thread-with-a-run-out c4f3edebe36aef1e53368aeac45da41cf3cf577dad7d901af6ea19200254761e
+swept/square-thread-with-a-run-out 178b9b74b6d834590bcf9ab618021a6b673074da5ebfae4b0fe498017bce4ba3
 swept/straight-bevel-gear-cut-by-its-pinion 6d199957bb1a1b67217de43df4dadc528ca5b9c834a1367de403dcd0f8610b16
 swept/tetrahedron-screwed 8b635967fad9d8794e97fb0590fef1d4278ef2e77ad9c4e60efe32c1b4e6ac27
 swept/tilted-box-pushed-aslant-through-plate aabb220c48426358da194b636d82b68615af528c3d77c0f74b4cd4257288fe3c

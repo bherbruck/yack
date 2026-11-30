@@ -32,6 +32,31 @@ fn on_section(curve: &Curve, d: f64, p: Point3, reach: f64) -> bool {
             if m.surfaces.iter().all(|s| geom::distance_to(s, p) <= reach))
 }
 
+/// The distance from `p` to the stretch `range` of `curve`, where `range` may run past the ends of
+/// the curve's own `base` range: a piece of a closed curve that crosses its seam is held as
+/// `(a, b)` with `b` past the end, and the part beyond is the curve again from its start, so the
+/// distance is the nearer of the two parts, not the clamped foot at the seam.
+fn distance_along(curve: &Curve, base: (f64, f64), range: (f64, f64), p: Point3) -> f64 {
+    let (lo, hi) = base;
+    let (a, b) = (range.0.min(range.1), range.0.max(range.1));
+    let period = hi - lo;
+    if period <= 0.0 || (a >= lo && b <= hi) {
+        return csi::curve_distance(curve, range, p).0;
+    }
+    let mut parts: Vec<(f64, f64)> = Vec::with_capacity(2);
+    if b > hi {
+        parts.push((a, hi));
+        parts.push((lo, (b - period).min(hi)));
+    } else {
+        parts.push((a + period, hi));
+        parts.push((lo, b));
+    }
+    parts
+        .into_iter()
+        .map(|r| csi::curve_distance(curve, r, p).0)
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Where stretch `t0..t1` of `curve`, whose two ends were made one vertex `at` by another curve,
 /// is held to that vertex: the end nearer it, if the stretch is no longer than `reach` (the
 /// vertices' distance and tolerance) at its ends and its middle. A longer stretch is a piece of its
@@ -576,6 +601,14 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// The distance from `p` to piece `pj` along `curve`, its base curve (see [`distance_along`]).
+    fn distance_along_piece(&self, pj: &Piece, curve: &Curve, p: Point3) -> f64 {
+        match self.bases.get(pj.base) {
+            Some(base) => distance_along(curve, base.range, pj.range, p),
+            None => csi::curve_distance(curve, pj.range, p).0,
+        }
+    }
+
     /// Whether piece `i` runs along piece `j` of a marched curve: a marched curve's spline is a hair off the
     /// true section (more than the tolerance: it is only fitted), so an exact duplicate of the section is no
     /// nearer it than that. Each sample of `i` is on both surfaces the curve was marched on, to within
@@ -590,7 +623,7 @@ impl<'a> Work<'a> {
         let spline = Curve::Intersection(marched.clone());
         [0.25, 0.5, 0.75].iter().all(|&f| {
             let p = self.piece_point(i, f);
-            marched.surfaces.iter().all(|s| geom::distance_to(s, p) <= within) && csi::curve_distance(&spline, pj.range, p).0 <= NEAR_MARCHED
+            marched.surfaces.iter().all(|s| geom::distance_to(s, p) <= within) && self.distance_along_piece(pj, &spline, p) <= NEAR_MARCHED
         })
     }
 
@@ -618,7 +651,7 @@ impl<'a> Work<'a> {
             let p = self.piece_point(i, f);
             geom::distance_to(&a.dom.surface, p) <= within
                 && geom::distance_to(&b.dom.surface, p) <= within
-                && csi::curve_distance(curve, pj.range, p).0 <= NEAR_MARCHED
+                && self.distance_along_piece(pj, curve, p) <= NEAR_MARCHED
         })
     }
 
@@ -656,7 +689,7 @@ impl<'a> Work<'a> {
                     };
                     let within = tol::coincidence(bj.tol, bi.tol);
                     let same = [0.25, 0.5, 0.75].iter().all(|&f| {
-                        csi::curve_distance(cj, pj.range, self.piece_point(i, f)).0 <= within
+                        self.distance_along_piece(pj, cj, self.piece_point(i, f)) <= within
                     }) || self.along_marched(i, j, within)
                         || self.along_marched(j, i, within)
                         || self.along_tangent_cut(i, j, within)
@@ -754,5 +787,27 @@ mod tests {
         assert!(!on_section(&marched_circle(), 6.5e-6, Vec3::new(0.0, 5.0, 0.0), tol::LINEAR));
         // A vertex just inside PICK is on it.
         assert!(on_section(&marched_circle(), 7.4e-7, Vec3::new(0.0, 5.0, 0.0), tol::LINEAR));
+    }
+
+    #[test]
+    fn a_piece_that_crosses_the_seam_of_a_closed_curve_is_measured_on_both_sides_of_it() {
+        // The circle as a marched closed curve, and a piece held as (3/4 of the way round, 1 and a
+        // quarter times round): its part past the seam is the curve's first quarter. A point a tenth
+        // of the way round is on it; clamped at the seam its foot would be a quarter turn away.
+        let circle = marched_circle();
+        let Curve::Intersection(m) = &circle else { panic!("a marched curve") };
+        let (lo, hi) = m.approx.domain();
+        let len = hi - lo;
+        let wrapped = (lo + 0.75 * len, hi + 0.25 * len);
+        let at = circle.eval(lo + 0.1 * len);
+        let d = distance_along(&circle, (lo, hi), wrapped, at);
+        assert!(d <= 1e-9, "a point on the wrapped part is {d:e} from it");
+        // A point on the unwrapped middle of the circle, half way round, is far from the piece.
+        let far = circle.eval(lo + 0.5 * len);
+        let d = distance_along(&circle, (lo, hi), wrapped, far);
+        assert!(d > 1.0, "a point half way round is {d} from the piece, expected a quarter turn or more");
+        // Not wrapped: the plain distance.
+        let inside = (lo + 0.2 * len, lo + 0.4 * len);
+        assert!(distance_along(&circle, (lo, hi), inside, circle.eval(lo + 0.3 * len)) <= 1e-9);
     }
 }

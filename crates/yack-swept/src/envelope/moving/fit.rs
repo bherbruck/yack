@@ -62,50 +62,55 @@ pub(crate) fn surface(
         (1..k).all(|j| (at3(i, j, k) - a.lerp(b, j as f64 / k as f64)).norm() <= exact)
     });
     let even = |a: f64, b: f64, n: usize| -> Vec<f64> { (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect() };
-    // The grid's lines pass through the sites, so the sheet holds them exactly: a vertex where the
-    // map drops rank, at a cusp of the envelope, is then found at its own parameters, which no
-    // projection onto the sheet there can recover.
-    let (mut xs, mut ys) = (
-        through(even(lo.x, hi.x, 16), sites.iter().map(|q| q.x)),
-        even(lo.y, hi.y, if ruled { 1 } else { 4 }),
-    );
-    if !ruled {
-        ys = through(ys, sites.iter().map(|q| q.y));
-    }
-    for _ in 0..16 {
-        let s = grid(map, &xs, &ys)?;
-        let err = |u: f64, v: f64| {
-            let q = Vec2::new(u, v);
-            if care(q) { s.eval(u, v).dist(map(q)) } else { 0.0 }
-        };
-        let mid = |a: &[f64], i: usize| 0.5 * (at(a, i) + at(a, i + 1));
-        // The worst stray at the middle of each interval each way, along the other way's lines;
-        // a cell's middle counts toward the way whose lines stray more there.
-        let mut bad_x: Vec<f64> =
-            (0..xs.len() - 1).map(|i| ys.iter().map(|&v| err(mid(&xs, i), v)).fold(0.0, f64::max)).collect();
-        let mut bad_y: Vec<f64> =
-            (0..ys.len() - 1).map(|j| xs.iter().map(|&u| err(u, mid(&ys, j))).fold(0.0, f64::max)).collect();
-        for (i, bx) in bad_x.iter_mut().enumerate() {
-            for (j, by) in bad_y.iter_mut().enumerate() {
-                let e = err(mid(&xs, i), mid(&ys, j));
-                if *bx >= *by || ruled {
-                    *bx = bx.max(e);
-                } else {
-                    *by = by.max(e);
+    // With the ends across x tangent first; where that does not reach the tolerance, without.
+    let fitted = |tangent: bool| -> Result<Surface> {
+        // The grid's lines pass through the sites, so the sheet holds them exactly: a vertex where the
+        // map drops rank, at a cusp of the envelope, is then found at its own parameters, which no
+        // projection onto the sheet there can recover.
+        let (mut xs, mut ys) = (
+            through(even(lo.x, hi.x, 16), sites.iter().map(|q| q.x)),
+            even(lo.y, hi.y, if ruled { 1 } else { 4 }),
+        );
+        if !ruled {
+            ys = through(ys, sites.iter().map(|q| q.y));
+        }
+        for _ in 0..16 {
+            let s = grid(map, &xs, &ys, tangent)?;
+            let err = |u: f64, v: f64| {
+                let q = Vec2::new(u, v);
+                if care(q) { s.eval(u, v).dist(map(q)) } else { 0.0 }
+            };
+            let mid = |a: &[f64], i: usize| 0.5 * (at(a, i) + at(a, i + 1));
+            // The worst stray at the middle of each interval each way, along the other way's lines;
+            // a cell's middle counts toward the way whose lines stray more there.
+            let mut bad_x: Vec<f64> =
+                (0..xs.len() - 1).map(|i| ys.iter().map(|&v| err(mid(&xs, i), v)).fold(0.0, f64::max)).collect();
+            let mut bad_y: Vec<f64> =
+                (0..ys.len() - 1).map(|j| xs.iter().map(|&u| err(u, mid(&ys, j))).fold(0.0, f64::max)).collect();
+            for (i, bx) in bad_x.iter_mut().enumerate() {
+                for (j, by) in bad_y.iter_mut().enumerate() {
+                    let e = err(mid(&xs, i), mid(&ys, j));
+                    if *bx >= *by || ruled {
+                        *bx = bx.max(e);
+                    } else {
+                        *by = by.max(e);
+                    }
                 }
             }
+            let worst = bad_x.iter().chain(&bad_y).fold(0.0f64, |a, &b| a.max(b));
+            if worst <= SHEET_FIT {
+                return Ok(Surface::Nurbs(Box::new(s)));
+            }
+            xs = refine(&xs, &bad_x);
+            ys = refine(&ys, &bad_y);
+            if xs.len() > 4097 || ys.len() > 1025 || xs.len() * ys.len() > 1 << 18 {
+                break;
+            }
         }
-        let worst = bad_x.iter().chain(&bad_y).fold(0.0f64, |a, &b| a.max(b));
-        if worst <= SHEET_FIT {
-            return Ok(Surface::Nurbs(Box::new(s)));
-        }
-        xs = refine(&xs, &bad_x);
-        ys = refine(&ys, &bad_y);
-        if xs.len() > 4097 || ys.len() > 1025 || xs.len() * ys.len() > 1 << 18 {
-            break;
-        }
-    }
+
     Err(Error::Numerical("a swept surface's fit did not reach its tolerance".into()))
+    };
+    fitted(true).or_else(|_| fitted(false))
 }
 
 /// The increasing `lines` with a line at each of `sites` inside them: the nearest inner line moved
@@ -195,12 +200,19 @@ fn flat(pts: &[Point3], exact: f64) -> Option<Surface> {
 }
 
 /// The B-spline through `map` on the grid of lines `xs` by `ys`, at the grid's own parameters.
-fn grid(map: &dyn Fn(Vec2) -> Point3, xs: &[f64], ys: &[f64]) -> Result<NurbsSurface> {
+fn grid(map: &dyn Fn(Vec2) -> Point3, xs: &[f64], ys: &[f64], tangent: bool) -> Result<NurbsSurface> {
     // Each row along x through its points, then each column of their control points along y.
     let mut rows: Vec<Spline> = Vec::with_capacity(ys.len());
     for &y in ys {
         let pts: Vec<Point3> = xs.iter().map(|&x| map(Vec2::new(x, y))).collect();
-        rows.push(interpolate(&pts, xs)?);
+        let mut row = interpolate(&pts, xs)?;
+        // The sheet's ends across x are tangent to what the map is tangent to there (a sheet that stands for a face's grazing
+        // curves meets the body's face tangentially where the span begins and ends): the rows' end derivatives are the map's.
+        if tangent && let (Some(&a), Some(&b)) = (xs.first(), xs.last()) {
+            let (d0, d1) = end_derivatives(&|x| map(Vec2::new(x, y)), (a, b));
+            set_end_derivatives(&mut row, d0, d1);
+        }
+        rows.push(row);
     }
     let first = rows.first().ok_or_else(|| Error::Numerical("a sheet's grid has no rows".into()))?;
     let (cu, row_degree, row_knots) = (first.ctrl.len(), first.degree, first.knots.clone());
@@ -289,33 +301,45 @@ fn local_basis(degree: usize, knots: &[f64], t: f64) -> (usize, Vec<f64>) {
     (span - degree, b)
 }
 
-/// `c` with its second and last-but-one control points set so that its end tangents are the map's own: the not-a-knot ends of an
-/// interpolating spline leave them a few millionths of a radian off, enough for a curve that ends tangent to a surface to dip a
-/// hair past it and report its contact a hair from where it truly is. The map's end derivatives are read by five-point one-sided
-/// differences a two-hundredth of the range apart. `c` itself where it has too few control points.
-fn true_ends(c: BSpline, point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> BSpline {
-    let (p, knots, ctrl) = (c.degree(), c.knots().to_vec(), c.control_points().to_vec());
-    let m = ctrl.len().saturating_sub(1);
-    if p < 2 || m < p + 1 {
-        return c;
-    }
+/// The map's derivatives at the two ends of `range`, by five-point one-sided differences a two-hundredth of the range apart.
+fn end_derivatives(point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> (Vec3, Vec3) {
     let h = (range.1 - range.0) / 200.0;
     let end = |sign: f64, x: f64| {
         let f = |k: f64| point(x + sign * k * h);
         let d = f(0.0) * -25.0 + f(1.0) * 48.0 - f(2.0) * 36.0 + f(3.0) * 16.0 - f(4.0) * 3.0;
         d * (sign / (12.0 * h))
     };
-    let (d0, d1) = (end(1.0, range.0), end(-1.0, range.1));
-    let (Some(&k1), Some(&kp1), Some(&km), Some(&kmp)) = (knots.get(1), knots.get(p + 1), knots.get(m), knots.get(m + p)) else { return c };
-    let mut out = ctrl.clone();
+    (end(1.0, range.0), end(-1.0, range.1))
+}
+
+/// `sp` with its second and last-but-one control points moved so that its derivatives at its two ends are `d0` and `d1` (a clamped
+/// spline's end derivative is `p (P1 - P0) / (k[p+1] - k[1])` and its mirror). Left as it is where it has too few control points.
+fn set_end_derivatives(sp: &mut Spline, d0: Vec3, d1: Vec3) {
+    let (p, m) = (sp.degree, sp.ctrl.len().saturating_sub(1));
+    if p < 2 || m < p + 1 {
+        return;
+    }
+    let (Some(&k1), Some(&kp1), Some(&km), Some(&kmp)) = (sp.knots.get(1), sp.knots.get(p + 1), sp.knots.get(m), sp.knots.get(m + p)) else {
+        return;
+    };
     let scale = p as f64;
-    if let (Some(&p0), Some(slot)) = (ctrl.first(), out.get_mut(1)) {
+    let (first, last) = (sp.ctrl.first().copied(), sp.ctrl.get(m).copied());
+    if let (Some(p0), Some(slot)) = (first, sp.ctrl.get_mut(1)) {
         *slot = p0 + d0 * ((kp1 - k1) / scale);
     }
-    if let (Some(&pm), Some(slot)) = (ctrl.get(m), out.get_mut(m - 1)) {
+    if let (Some(pm), Some(slot)) = (last, sp.ctrl.get_mut(m - 1)) {
         *slot = pm - d1 * ((kmp - km) / scale);
     }
-    BSpline::new(p, knots, out).unwrap_or(c)
+}
+
+/// `c` with its end tangents the map's own: the not-a-knot ends of an interpolating spline leave them a few millionths of a radian
+/// off, enough for a curve that ends tangent to a surface to dip a hair past it and report its contact a hair from where it
+/// truly is. `c` itself where it has too few control points.
+fn true_ends(c: BSpline, point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> BSpline {
+    let mut sp = Spline { degree: c.degree(), knots: c.knots().to_vec(), ctrl: c.control_points().to_vec() };
+    let (d0, d1) = end_derivatives(point, range);
+    set_end_derivatives(&mut sp, d0, d1);
+    BSpline::new(sp.degree, sp.knots, sp.ctrl).unwrap_or(c)
 }
 
 /// The cubic B-spline through `at` over `range` at its own parameter, its points refined until it
@@ -380,7 +404,7 @@ mod tests {
             Point3::new(q.x + q.y, w * w, w * w * w)
         };
         let lines: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
-        let s = grid(&map, &lines, &lines).unwrap();
+        let s = grid(&map, &lines, &lines, false).unwrap();
         let foot = Vec2::new(0.5, 0.5);
         for hint in [Vec2::new(0.503, 0.497), Vec2::new(0.49, 0.51), Vec2::new(0.52, 0.5)] {
             let uv = s.project_near(map(foot), hint);
@@ -415,5 +439,19 @@ mod tests {
         let (_, b, _) = c.d2(std::f64::consts::FRAC_PI_2);
         assert!((a - Vec3::new(0.0, r, 0.0)).norm() < 1e-8, "{a:?}");
         assert!((b - Vec3::new(-r, 0.0, 0.0)).norm() < 1e-8, "{b:?}");
+    }
+
+    // A sheet tangent to the plane z = 0 along its edge u = 0, `(sin 3u + v / 10, v, (1 - cos 3u)(1 + 0.3 v^2))`: its normal there is
+    // z exactly (its u derivative (3, 0, 0), its v derivative (0.1, 1, 0)), and the fitted sheet keeps it so.
+    #[test]
+    fn a_fitted_sheet_meets_its_tangent_plane_along_its_start() {
+        let map = |q: Vec2| Point3::new((3.0 * q.x).sin() + 0.1 * q.y, q.y, (1.0 - (3.0 * q.x).cos()) * (1.0 + 0.3 * q.y * q.y));
+        let s = surface(&map, Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), 3.0, &|_| true, &[]).unwrap();
+        assert!(matches!(s, Surface::Nurbs(_)), "{}", s.kind());
+        for v in [0.0, 0.3, 0.77, 1.0] {
+            let n = s.normal(0.0, v);
+            assert!((n - Vec3::new(0.0, 0.0, 1.0)).norm() < 1e-9, "v = {v}: {n:?}");
+            assert!(s.eval(0.4, v).dist(map(Vec2::new(0.4, v))) < 1e-7);
+        }
     }
 }

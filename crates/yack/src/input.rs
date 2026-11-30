@@ -856,10 +856,25 @@ pub(crate) enum MotionKind {
 }
 
 impl Motion {
-    /// Whether the motion follows a spline path or runs several motions at once anywhere (itself,
-    /// or one of its legs): such a sweep takes cadrs's rung first until a bake-off orders
-    /// yack-swept's (doc/donors.md).
-    pub(crate) fn cadrs_first(&self) -> bool {
+    /// Whether cadrs's rung goes first when `body` is swept along this motion: a spline path or
+    /// several motions at once anywhere (itself, or one of its legs) take cadrs's rung first until
+    /// a bake-off orders yack-swept's (doc/donors.md).
+    pub(crate) fn cadrs_first_for(&self, body: &crate::Solid) -> bool {
+        // a rotation-minimising path carrying a body of planes only: yack-swept's rung first
+        // (bake-off doc/donors.md: swept/key-carried-along-a-spline, equal to the board value)
+        let planes_only = || {
+            body.faces().into_iter().all(|f| body.face(f).is_ok_and(|r| matches!(r.kind(), crate::SurfaceKind::Plane { .. })))
+        };
+        if let MotionKind::Along { law: FrameLaw::RotationMinimising, .. } = &self.0
+            && planes_only()
+        {
+            return false;
+        }
+        self.cadrs_first()
+    }
+
+    /// [`cadrs_first_for`](Motion::cadrs_first_for) whatever the body.
+    fn cadrs_first(&self) -> bool {
         match &self.0 {
             MotionKind::Along { .. } | MotionKind::Together(_) => true,
             MotionKind::Then(ms) => ms.iter().any(Motion::cadrs_first),

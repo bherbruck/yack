@@ -502,7 +502,7 @@ impl Solid {
         // (a path motion or motions at once: cadrs first, yack-swept's behind it until its bake-off)
         let native = ladder::Rung { name: "native", run: &|| crate::engine_swept::swept(self, motion) };
         let cadrs = ladder::Rung { name: "cadrs", run: &|| engine_cadrs::swept(self, motion) };
-        let made = ladder::ladder("swept", &if motion.cadrs_first() { [cadrs, native] } else { [native, cadrs] })?;
+        let made = ladder::ladder("swept", &if motion.cadrs_first_for(self) { [cadrs, native] } else { [native, cadrs] })?;
         // a native sweep keeps cadrs's run of it as its twin, its faces named alike, for a later
         // cadrs rung that cannot take the native body bridged (swarm/done/w-m03-coil-spring.md)
         if made.built_by() != "native" {

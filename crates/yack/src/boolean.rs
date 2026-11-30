@@ -215,7 +215,7 @@ impl Solid {
                 },
             ];
             let [native, cadrs] = rungs;
-            ladder::ladder(op, &if motion.cadrs_first() { [cadrs, native] } else { [native, cadrs] })
+            ladder::ladder(op, &if motion.cadrs_first_for(tool) { [cadrs, native] } else { [native, cadrs] })
         })
     }
 

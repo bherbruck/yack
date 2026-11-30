@@ -107,6 +107,41 @@ fn uses(faces: &[OutFace]) -> BTreeMap<usize, Vec<(usize, usize, usize)>> {
     out
 }
 
+/// The most an edge's declared tolerance may grow to carry the deviation of its fitted pcurves
+/// from the faces: a marched curve is held to half the linear tolerance of each surface, and a
+/// pcurve fitted to it adds its own error, so some are a hair over; one far over is a bad fit.
+const DECLARED_CAP: f64 = 5.0 * tol::LINEAR;
+
+/// How far a fitted piece's trim runs from `surface`: the largest distance from the edge's point to
+/// the surface point at the trim's parameters, over 64 steps along it.
+fn trim_deviation(surface: &Surface, trim: &Trim) -> f64 {
+    const STEPS: u32 = 64;
+    let mut hint = trim.uv0;
+    (0..=STEPS)
+        .map(|k| {
+            let t = trim.param(f64::from(k) / f64::from(STEPS));
+            let uv = trim.uv(surface, t, hint);
+            hint = uv;
+            surface.eval(uv.x, uv.y).dist(trim.point(t))
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The tolerance to declare for an edge now held at `current` whose trim deviates `deviation` from
+/// its face: `current` while the deviation is within it, else the deviation with a tenth over for
+/// the points the checker samples between mine, and a refusal beyond [`DECLARED_CAP`].
+fn declared_tolerance(current: f64, deviation: f64) -> Result<f64> {
+    if deviation <= current {
+        return Ok(current);
+    }
+    if deviation > DECLARED_CAP {
+        return Err(Error::Numerical(format!(
+            "an edge's pcurve is {deviation:e} mm off its face, more than the {DECLARED_CAP:e} an edge's tolerance may be declared at"
+        )));
+    }
+    Ok(1.1 * deviation)
+}
+
 /// A face's use of a piece: the face, the loop and the trim.
 pub(super) type Use = (usize, usize, usize);
 
@@ -685,6 +720,15 @@ fn build(
                                 e
                             }
                         };
+                        // A marched curve's pcurves are fitted: the edge declares the most they
+                        // deviate from the face, within a cap, as the checker holds them to it.
+                        if matches!(pieces.get(t.piece).and_then(|g| g.curve.as_deref()), Some(Curve::Intersection(_))) {
+                            let current = b.edge_tolerance(e);
+                            let wanted = declared_tolerance(current, trim_deviation(&f.surface, t))?;
+                            if wanted > current {
+                                b.set_edge_tolerance(e, wanted);
+                            }
+                        }
                         let pcurve = match &t.map {
                             UvMap::Affine { origin, dir } => PCurve::Affine {
                                 origin: *origin,
@@ -946,5 +990,51 @@ pub fn assemble(
         Err(Error::InvalidResult(
             issues.into_iter().map(|i| i.to_string()).collect(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{Cylinder, IntersectionCurve, Plane};
+    use crate::math::Frame;
+
+    #[test]
+    fn a_deviation_a_hair_over_the_tolerance_is_declared_and_one_over_the_cap_refuses() {
+        // The square bar's measured 1.3e-7 against an edge held at 1e-7.
+        let declared = declared_tolerance(tol::LINEAR, 1.3e-7).unwrap();
+        assert!((1.3e-7..=DECLARED_CAP).contains(&declared), "declared {declared:e}");
+        // Within the tolerance already: unchanged.
+        assert_eq!(declared_tolerance(tol::LINEAR, 0.9e-7).unwrap(), tol::LINEAR);
+        // Over the cap: a refusal, not a looser tolerance.
+        assert!(declared_tolerance(tol::LINEAR, 6e-7).is_err());
+    }
+
+    #[test]
+    fn a_trim_on_a_face_a_hair_off_the_curve_deviates_by_that_hair() {
+        // The circle of radius 5 about the z axis in z = 0 (a marched curve), and a face that is
+        // the plane z = 1.3e-7: the trim along the circle on it is 1.3e-7 from its face throughout.
+        let plane = Surface::Plane(Plane { frame: Frame::WORLD });
+        let cylinder = Surface::Cylinder(Cylinder { frame: Frame::WORLD, radius: 5.0 });
+        let at = |s: f64| Point3::new(5.0 * s.cos(), 5.0 * s.sin(), 0.0);
+        let fit = IntersectionCurve::fit_sampled(&at, (0.0, std::f64::consts::TAU), plane, cylinder, true, 16).unwrap();
+        let (t0, t1) = fit.approx.domain();
+        let curve = Rc::new(Curve::Intersection(Box::new(fit)));
+        let face = Surface::Plane(Plane { frame: Frame::new(Point3::new(0.0, 0.0, 1.3e-7), Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 0.0)).unwrap() });
+        let trim = Trim {
+            piece: 0,
+            forward: true,
+            curve: Some(curve),
+            pole: Point3::new(0.0, 0.0, 0.0),
+            t0,
+            t1,
+            map: UvMap::Projected,
+            uv0: Vec2::new(5.0, 0.0),
+            uv1: Vec2::new(5.0, 0.0),
+            v0: 0,
+            v1: 0,
+        };
+        let dev = trim_deviation(&face, &trim);
+        assert!((dev - 1.3e-7).abs() <= 1e-8, "deviation {dev:e}");
     }
 }
