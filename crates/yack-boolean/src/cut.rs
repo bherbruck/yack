@@ -19,6 +19,19 @@ const REGION_SLACK: f64 = 1e-3; // tol: a share of the boxes' size, not a featur
 /// See [`REGION_SLACK`].
 const REGION_PAD: f64 = 1e-4; // tol: slack on a search box, not a tolerance
 
+/// Whether a vertex `p`, `d` from the spline of a marched curve, is on the section the curve was
+/// marched along: a marched curve's spline is only fitted, a hair more than the tolerance off the
+/// true section, so a vertex within [`tol::PICK`] of the spline that lies on both of the curve's
+/// surfaces to within `reach` is on the section all the same, and the curve is split there like at
+/// any other vertex. One that lies on only one of the surfaces is a vertex of something else, and
+/// one farther than `PICK` would end an edge that far from its vertex (two cylinders just missing
+/// each other leave a seam vertex 6.5e-6 from the spline: the edge must not be split there).
+fn on_section(curve: &Curve, d: f64, p: Point3, reach: f64) -> bool {
+    d <= tol::PICK
+        && matches!(curve, Curve::Intersection(m)
+            if m.surfaces.iter().all(|s| geom::distance_to(s, p) <= reach))
+}
+
 /// Where stretch `t0..t1` of `curve`, whose two ends were made one vertex `at` by another curve,
 /// is held to that vertex: the end nearer it, if the stretch is no longer than `reach` (the
 /// vertices' distance and tolerance) at its ends and its middle. A longer stretch is a piece of its
@@ -278,7 +291,8 @@ impl<'a> Work<'a> {
                 continue;
             }
             let (d, t) = csi::curve_distance(curve, base.range, p);
-            if d <= tol::coincidence(base.tol, vt).max(grazing(vi)) {
+            let reach = tol::coincidence(base.tol, vt);
+            if d <= reach.max(grazing(vi)) || on_section(curve, d, p, reach) {
                 out.push((t, vi, d));
             }
         }
@@ -706,5 +720,39 @@ mod tests {
         let reach = 3.0 * tol::LINEAR;
         let (t0, t1) = (0.0, 4.0 * tol::LINEAR);
         assert_eq!(merged_stretch(&along_x(), (t0, t1), Vec3::ZERO, reach), None);
+    }
+
+    /// The circle of radius 5 about the z axis in the plane z = 0, as a marched curve: the section
+    /// of that plane and the cylinder of that radius.
+    fn marched_circle() -> Curve {
+        use crate::geom::{Cylinder, IntersectionCurve, Plane, Surface};
+        use crate::math::Frame;
+        let plane = Surface::Plane(Plane { frame: Frame::WORLD });
+        let cylinder = Surface::Cylinder(Cylinder { frame: Frame::WORLD, radius: 5.0 });
+        let at = |s: f64| Vec3::new(5.0 * s.cos(), 5.0 * s.sin(), 0.0);
+        let fit = IntersectionCurve::fit_sampled(&at, (0.0, std::f64::consts::TAU), plane, cylinder, true, 16);
+        Curve::Intersection(Box::new(fit.unwrap()))
+    }
+
+    #[test]
+    fn a_vertex_on_both_surfaces_a_hair_past_the_tolerance_from_the_spline_is_on_the_section() {
+        // The drum's vertex 9: d = 1.108e-7 from the spline against a tolerance of 1e-7, on both
+        // surfaces to far less.
+        let p = Vec3::new(0.0, 5.0, 0.0);
+        assert!(on_section(&marched_circle(), 1.108e-7, p, tol::LINEAR));
+    }
+
+    #[test]
+    fn a_vertex_near_the_spline_on_only_one_surface_is_not_on_the_section() {
+        // On the cylinder but 1e-5 above the plane: near the curve, a vertex of something else.
+        let p = Vec3::new(0.0, 5.0, 1e-5);
+        assert!(!on_section(&marched_circle(), 1e-5, p, tol::LINEAR));
+        // On both surfaces but farther from the spline than a fit's error is not either.
+        assert!(!on_section(&marched_circle(), 2.0 * NEAR_MARCHED, Vec3::new(0.0, 5.0, 0.0), tol::LINEAR));
+        // The near-Steinmetz seam: on both surfaces, 6.5e-6 from the spline, would end an edge
+        // 6.5e-6 from its vertex.
+        assert!(!on_section(&marched_circle(), 6.5e-6, Vec3::new(0.0, 5.0, 0.0), tol::LINEAR));
+        // A vertex just inside PICK is on it.
+        assert!(on_section(&marched_circle(), 7.4e-7, Vec3::new(0.0, 5.0, 0.0), tol::LINEAR));
     }
 }

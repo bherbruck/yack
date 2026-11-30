@@ -270,6 +270,7 @@ pub fn along_curve(
         velocity: Box::new(move |_| t0),
         end_frame: Frame::new(last.at, last.t, last.e1)?,
         screw: None,
+        turn_cut: std::f64::consts::TAU,
     };
     assemble(&loops, frame, &motion, feature)
 }

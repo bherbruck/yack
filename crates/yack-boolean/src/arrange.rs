@@ -432,17 +432,21 @@ pub(crate) fn split(
                 let at_node: Vec<String> = halves
                     .iter()
                     .enumerate()
-                    .filter(|(_, x)| x.alive && (x.start == node || x.end == node))
+                    .filter(|(_, x)| x.alive)
                     .map(|(i, x)| {
                         format!(
-                            "{i}: piece {} {} ({:.6}, {:.6}) to ({:.6}, {:.6}) {} node {} to {}, twin {:?}, then {:?}",
+                            "{i}: piece {} {} vertices {} to {} t {:.6} to {:.6} ({:.6}, {:.6}) to ({:.6}, {:.6}) {} node {} to {}, twin {:?}, then {:?}",
                             x.trim.piece,
                             if x.trim.forward { "fwd" } else { "back" },
+                            x.trim.v0,
+                            x.trim.v1,
+                            x.trim.t0,
+                            x.trim.t1,
                             x.trim.uv0.x,
                             x.trim.uv0.y,
                             x.trim.uv1.x,
                             x.trim.uv1.y,
-                            if x.start == node { "leaves" } else { "arrives" },
+                            if x.start == node { "leaves" } else if x.end == node { "arrives" } else { "elsewhere" },
                             x.start,
                             x.end,
                             x.twin,

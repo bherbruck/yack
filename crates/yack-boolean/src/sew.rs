@@ -563,8 +563,39 @@ fn check_uses(faces: &[OutFace], pieces: &[PieceGeom], partners: &BTreeMap<Use, 
             && let Some(c) = pg.curve.as_ref()
         {
             let p = c.eval(0.5 * (pg.range.0 + pg.range.1));
+            // Who uses it, and which other pieces join the same two vertices (a twin that was not
+            // merged would show here).
+            let users: Vec<String> = us
+                .iter()
+                .filter_map(|&u| {
+                    let (t, f) = (trim_at(faces, u)?, faces.get(u.0)?);
+                    Some(format!(
+                        "face {} ({}) {} v{} to v{}",
+                        u.0,
+                        f.surface.kind(),
+                        if t.forward { "fwd" } else { "back" },
+                        t.v0,
+                        t.v1
+                    ))
+                })
+                .collect();
+            let twins: Vec<String> = pieces
+                .iter()
+                .enumerate()
+                .filter(|&(i, q)| {
+                    i != piece && q.curve.is_some() && (q.v0.min(q.v1), q.v0.max(q.v1)) == (pg.v0.min(pg.v1), pg.v0.max(pg.v1))
+                })
+                .map(|(i, q)| {
+                    format!(
+                        "piece {i} ({}, used {}x, tol {:e})",
+                        q.curve.as_ref().map_or("-", |c| c.kind()),
+                        uses(faces).get(&i).map_or(0, Vec::len),
+                        q.tol
+                    )
+                })
+                .collect();
             issues.push(format!(
-                "the edge through ({:.6}, {:.6}, {:.6}) would be used by {} faces{}",
+                "the edge through ({:.6}, {:.6}, {:.6}) would be used by {} faces{} [piece {piece} ({}, v{} to v{}, tol {:e}); by {}; same vertices: {}]",
                 p.x,
                 p.y,
                 p.z,
@@ -573,7 +604,13 @@ fn check_uses(faces: &[OutFace], pieces: &[PieceGeom], partners: &BTreeMap<Use, 
                     " in the same direction"
                 } else {
                     ""
-                }
+                },
+                c.kind(),
+                pg.v0,
+                pg.v1,
+                pg.tol,
+                users.join(", "),
+                twins.join(", ")
             ));
         }
     }

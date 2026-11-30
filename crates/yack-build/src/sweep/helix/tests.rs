@@ -117,3 +117,35 @@ fn a_twisted_extrusion_holds_its_section_s_area_all_the_way_up() {
     assert!(check::check(&b).is_empty());
     assert!(rel(measure::volume(&b), PI * rise) < 1e-7);
 }
+
+/// A pipe round the z axis: radius `r` about the helix of radius `big_r` and `pitch` per turn,
+/// its circle square to the helix where it starts at (big_r, 0, 0).
+fn pipe(big_r: f64, r: f64, pitch: f64, angle: f64) -> Result<Brep> {
+    let screw = about_z(pitch, 1.0);
+    let tangent = Vec3::new(0.0, big_r, screw.rise);
+    let start = Frame::new(Vec3::new(big_r, 0.0, 0.0), tangent, Vec3::X)?;
+    helix(&Profile::circle(Vec2::ZERO, 2.0 * r), &start, &screw, angle, "pipe")
+}
+
+#[test]
+fn a_pipe_square_to_its_helix_holds_pappus_volume_and_area() {
+    // Radius 0.5 round two turns of the helix of radius 8 rising 6 a turn: the section is square
+    // to the path all the way, so V = πr²·L and A = 2πr·L + 2πr², L = 2·√((2π·8)² + 6²).
+    let (big_r, r, pitch) = (8.0, 0.5, 6.0);
+    let b = pipe(big_r, r, pitch, 2.0 * TAU).unwrap();
+    let length = 2.0 * ((TAU * big_r).powi(2) + pitch * pitch).sqrt();
+    let (v, a) = (measure::volume(&b), measure::area(&b));
+    let (want_v, want_a) = (PI * r * r * length, TAU * r * length + TAU * r * r);
+    assert!(rel(v, want_v) <= 1e-6, "volume {v} against {want_v}, {:e}", rel(v, want_v));
+    assert!(rel(a, want_a) <= 1e-6, "area {a} against {want_a}, {:e}", rel(a, want_a));
+    // cut every quarter turn: eight side pieces and the two caps
+    assert_eq!(b.face_count(), 10, "faces");
+}
+
+#[test]
+fn a_pipe_that_reaches_its_next_coil_declines() {
+    // Radius 2 round a helix rising 3 a turn: the coils, 3 apart, overlap by 1.
+    let r = pipe(8.0, 2.0, 3.0, 2.0 * TAU);
+    let got = r.as_ref().map(|b| format!("built, {} faces", b.face_count())).unwrap_or_else(|e| format!("{e:?}"));
+    assert!(matches!(r, Err(Error::Unsupported(_))), "not declined: {got}");
+}

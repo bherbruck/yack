@@ -189,7 +189,7 @@ fn bridged_elliptic_cylinder_offsets_on_cadrs() {
     let (r, _) = yack_glue::offset(&mut k, id, 1.0).unwrap_or_else(|e| panic!("\nFAILED offset: {e}"));
     let v = k.mass_properties(r).unwrap().volume;
     // cadrs natively gives 896.4591175 too: 2e-8 relative from the bench value.
-    assert!((v - 896.45909906955167).abs() < 1e-6 * v, "\nFAILED offset volume {v}");
+    assert!((v - 896.4590990695517).abs() < 1e-6 * v, "\nFAILED offset volume {v}");
 }
 
 /// A cadrs edge 1.9e-5 mm off its faces (as cadrs's blends on a spline dome leave one) is carried

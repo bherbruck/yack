@@ -856,12 +856,13 @@ pub(crate) enum MotionKind {
 }
 
 impl Motion {
-    /// Whether the motion follows a spline path anywhere (itself, or one of its legs or parts):
-    /// such a sweep takes cadrs's rung first until a bake-off orders yack-swept's (doc/donors.md).
-    pub(crate) fn along_a_path(&self) -> bool {
+    /// Whether the motion follows a spline path or runs several motions at once anywhere (itself,
+    /// or one of its legs): such a sweep takes cadrs's rung first until a bake-off orders
+    /// yack-swept's (doc/donors.md).
+    pub(crate) fn cadrs_first(&self) -> bool {
         match &self.0 {
-            MotionKind::Along { .. } => true,
-            MotionKind::Then(ms) | MotionKind::Together(ms) => ms.iter().any(Motion::along_a_path),
+            MotionKind::Along { .. } | MotionKind::Together(_) => true,
+            MotionKind::Then(ms) => ms.iter().any(Motion::cadrs_first),
             _ => false,
         }
     }

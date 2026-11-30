@@ -499,10 +499,18 @@ impl Solid {
         }
         // yack-swept's native rung first (bake-off doc/donors.md: 11 of the 23 bench cases, 0 wrong),
         // then cadrs for what it declines
-        // (a path motion: cadrs first, yack-swept's along-a-path behind it until its bake-off)
+        // (a path motion or motions at once: cadrs first, yack-swept's behind it until its bake-off)
         let native = ladder::Rung { name: "native", run: &|| crate::engine_swept::swept(self, motion) };
         let cadrs = ladder::Rung { name: "cadrs", run: &|| engine_cadrs::swept(self, motion) };
-        ladder::ladder("swept", &if motion.along_a_path() { [cadrs, native] } else { [native, cadrs] })
+        let made = ladder::ladder("swept", &if motion.cadrs_first() { [cadrs, native] } else { [native, cadrs] })?;
+        // a native sweep keeps cadrs's run of it as its twin, its faces named alike, for a later
+        // cadrs rung that cannot take the native body bridged (swarm/done/w-m03-coil-spring.md)
+        if made.built_by() != "native" {
+            return Ok(made);
+        }
+        let Some(feature) = made.feature_name().map(str::to_string) else { return Ok(made) };
+        let (input, m) = (self.clone(), motion.clone());
+        Ok(made.with_twin(std::sync::Arc::new(move || engine_cadrs::swept(&input, &m).map(|t| t.with_feature_renamed(&feature)))))
     }
 
     /// The sweep from yack's own rungs only (no cadrs rung): for rungs that must not contain cadrs,

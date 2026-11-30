@@ -131,7 +131,9 @@ pub fn round_trip(s: &Brep) -> RoundTrip {
         let (ca, cb) = (ce.curve.point(ce.t[0]), ce.curve.point(ce.t[1]));
         let off = (a.x - ca.x).abs().max((a.y - ca.y).abs()).max((a.z - ca.z).abs())
             .max((b.x - cb.x).abs().max((b.y - cb.y).abs()).max((b.z - cb.z).abs()));
-        if !(off <= ENDS_AGREE * (1.0 + a.x.abs().max(a.y.abs()).max(a.z.abs()))) {
+        let allowed = ENDS_AGREE * (1.0 + a.x.abs().max(a.y.abs()).max(a.z.abs()));
+        // as `!(off <= allowed)`: NaN on either side says the ends moved
+        if !matches!(off.partial_cmp(&allowed), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
             say(format!("order: edge {} ends moved by {off:.1e}", e.index()));
         }
     }

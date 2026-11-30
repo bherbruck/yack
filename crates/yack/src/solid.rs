@@ -61,7 +61,15 @@ struct Inner {
     approximate: bool,
     /// What the operation that made this solid did to its operands' faces.
     history: crate::History,
+    /// For a solid a yack rung built where cadrs could too: the same operation run by cadrs alone,
+    /// its faces named as this solid's. A cadrs rung that cannot take this solid bridged retries on
+    /// it, so a later step sees what it saw when cadrs built the whole chain (the mixed-engine
+    /// chain hazard: swarm/done/w-m03-coil-spring.md).
+    twin: Option<Twin>,
 }
+
+/// The cadrs run of the operation that made a solid (see `Inner::twin`).
+pub(crate) type Twin = Arc<dyn Fn() -> Result<Solid> + Send + Sync>;
 
 /// What a solid holds. Engines add variants as they are wired in.
 #[derive(Clone)]
@@ -89,6 +97,7 @@ impl Solid {
             suspect: None,
             approximate: false,
             history: crate::History::default(),
+            twin: None,
         }))
     }
 
@@ -293,6 +302,7 @@ impl Solid {
             suspect: i.suspect.clone(),
             approximate: true,
             history: i.history.clone(),
+            twin: i.twin.clone(),
         }))
     }
 
@@ -446,6 +456,46 @@ impl Solid {
         }
     }
 
+    /// The same solid with `twin`, the cadrs run of the operation that made it.
+    pub(crate) fn with_twin(self, twin: Twin) -> Solid {
+        match Arc::try_unwrap(self.0) {
+            Ok(mut inner) => {
+                inner.twin = Some(twin);
+                Solid(Arc::new(inner))
+            }
+            Err(shared) => Solid(shared),
+        }
+    }
+
+    /// The operation that made this solid run by cadrs alone, if it has a twin and cadrs builds it.
+    pub(crate) fn cadrs_twin(&self) -> Option<Solid> {
+        self.0.twin.as_ref().and_then(|run| run().ok())
+    }
+
+    /// The same solid with the faces its operation made renamed to the feature `to` (a twin's
+    /// faces named as the solid it stands for).
+    pub(crate) fn with_feature_renamed(self, to: &str) -> Solid {
+        let Some(from) = self.0.feature.clone() else { return self };
+        match Arc::try_unwrap(self.0) {
+            Ok(mut inner) => {
+                match &mut inner.body {
+                    Body::Springrep(b) => b.rename_faces(|n| {
+                        let mut n = n.clone();
+                        if n.feature == from {
+                            n.feature = to.to_string();
+                        }
+                        Some(n)
+                    }),
+                    Body::Cadrs(h) => rename_held(h, &from, to),
+                    Body::Empty => {}
+                }
+                inner.feature = Some(to.to_string());
+                Solid(Arc::new(inner))
+            }
+            Err(shared) => Solid(shared),
+        }
+    }
+
     /// The same solid holding its cadrs form.
     pub(crate) fn with_cadrs(self, c: CadrsRef) -> Solid {
         let _ = self.0.cadrs.set(Ok(c));
@@ -510,6 +560,8 @@ impl Solid {
             suspect: None,
             approximate: self.0.approximate,
             history: crate::History::default(),
+            // named faces its twin does not carry: no twin
+            twin: None,
         }));
         match self.brep() {
             Some(b) => {

@@ -3,9 +3,9 @@ use crate::engine;
 use crate::input::{LeadKind, MotionKind};
 use crate::{Error, ErrorKind, FrameLaw, Motion, Result, Solid};
 
-/// `s` swept along `m` by yack-swept: a slide, a turn or a screw, or legs of those one after
-/// another (yack-swept works out each leg's starting pose). A motion it does not build yet (along
-/// a path, several at once, or legs including one of those) is a decline.
+/// `s` swept along `m` by yack-swept: a slide, a turn, a screw, a path, several of those at once,
+/// or legs one after another (yack-swept works out each leg's starting pose). What yack-swept does
+/// not build yet it declines.
 pub(crate) fn swept(s: &Solid, m: &Motion) -> Result<Solid> {
     let op = "swept";
     // faces the motion makes carry this op's feature (`end`, `side`; `start` if one survives)
@@ -20,7 +20,8 @@ pub(crate) fn swept(s: &Solid, m: &Motion) -> Result<Solid> {
     engine::made(&feature, op, built)
 }
 
-/// One slide, turn, screw or path motion as yack-swept's; anything else declines.
+/// One slide, turn, screw, path motion, or motions at once, as yack-swept's; legs one after
+/// another inside a leg decline.
 fn leg(op: &'static str, m: &MotionKind) -> Result<yack_swept::Motion> {
     Ok(match m {
         MotionKind::Slide { by } => yack_swept::Motion::Slide { by: engine::v3(*by) },
@@ -52,7 +53,9 @@ fn leg(op: &'static str, m: &MotionKind) -> Result<yack_swept::Motion> {
             let (path, range) = engine::spline(op, path, |p| p)?;
             yack_swept::Motion::Along { path, range, law }
         }
-        MotionKind::Then(_) | MotionKind::Together(_) => {
+        // several motions at once: yack-swept composes them (each relative to the solid's start)
+        MotionKind::Together(parts) => yack_swept::Motion::Together(parts.iter().map(|p| leg(op, &p.0)).collect::<Result<Vec<_>>>()?),
+        MotionKind::Then(_) => {
             return Err(Error::new(ErrorKind::Unsupported, op, "this motion is not built natively yet"));
         }
     })

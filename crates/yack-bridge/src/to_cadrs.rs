@@ -269,7 +269,7 @@ fn fresh_pcurve(surf: &CSurface, edge: &CEdge, near: Option<P2>) -> Result<(CCur
             (surf.eval(uv.x, uv.y) - edge.curve.point(t)).norm()
         })
         .fold(0.0, f64::max);
-    if !(gap <= GAP_CAP) {
+    if gap.is_nan() || gap > GAP_CAP {
         return Err(Error::Unsupported(format!("cadrs's pcurve of a re-parametrised conic strays {gap:.1e} mm")));
     }
     Ok((pc, gap))
@@ -302,7 +302,7 @@ fn remapped_pcurve(
         let uv = b.coedge_uvs(c, &ts);
         let pts: Vec<P3> = uv.iter().map(|w| P3::new(w.x, w.y, 0.0)).collect();
         let fit = CCurve::nurbs(CNurbsCurve::interpolate(&pts, &ss, 3, None, None));
-        let mids: Vec<f64> = ss.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+        let mids: Vec<f64> = ss.iter().zip(ss.iter().skip(1)).map(|(a, z)| 0.5 * (a + z)).collect();
         let gap = ss
             .iter()
             .chain(&mids)
@@ -340,7 +340,7 @@ pub(crate) fn unroll_u(p: usize, knots: Vec<f64>, rows: Vec<Vec<H>>, want: (f64,
         return Err(Error::Unsupported("a B-spline net with no knots".into()));
     };
     let period = b - a;
-    if !(period > 0.0) || (want.0 >= a && want.1 <= b) {
+    if period.is_nan() || period <= 0.0 || (want.0 >= a && want.1 <= b) {
         return Ok((knots, rows));
     }
     let q0 = ((want.0 - a) / period).floor() as i64;
@@ -595,7 +595,7 @@ fn coedge_pcurve(b: &Brep, c: CoedgeId, surf: &CSurface, edge_curve: Option<&CCu
     // Checked at the samples and halfway between them.
     // In increasing order: springrep follows a periodic pcurve from one parameter to the next.
     let mut check_ts = ts.clone();
-    check_ts.extend(ts.windows(2).map(|w| 0.5 * (w[0] + w[1])));
+    check_ts.extend(ts.iter().zip(ts.iter().skip(1)).map(|(a, z)| 0.5 * (a + z)));
     check_ts.sort_by(f64::total_cmp);
     let check_uv = b.coedge_uvs(c, &check_ts);
     let judge = |pc: &CCurve| -> Option<f64> {
@@ -629,7 +629,7 @@ fn coedge_pcurve(b: &Brep, c: CoedgeId, surf: &CSurface, edge_curve: Option<&CCu
         let uv = b.coedge_uvs(c, &ts_n);
         let pts: Vec<P3> = uv.iter().map(|w| P3::new(w.x, w.y, 0.0)).collect();
         let fit = CCurve::nurbs(CNurbsCurve::interpolate(&pts, &ts_n, 3, None, None));
-        let mids: Vec<f64> = ts_n.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+        let mids: Vec<f64> = ts_n.iter().zip(ts_n.iter().skip(1)).map(|(a, z)| 0.5 * (a + z)).collect();
         let fit_gap = mids.iter().map(|&t| gap(&fit, t)).fold(0.0, f64::max);
         if let Some(g) = judge(&fit).map(|g| g.max(fit_gap)) {
             if best.as_ref().is_none_or(|(_, b)| g < *b) {

@@ -4,7 +4,8 @@
 //! near the axis twice (the "lemon"), but as a set that part lies inside the outer surface (the
 //! "apple"), so the solid is the revolve of the tube circle's arc on the far side of the axis,
 //! from the apex at `z = −√(minor² − major²)` round the outside to the apex at `+√(…)`, closed
-//! along the axis. Its one face is `tube`, as a ring torus's is; the apexes are its two poles.
+//! along the axis. Its one face is `tube`, as a ring torus's is; the apexes are its two poles. A
+//! horn torus (`minor = major`) is the whole disc turned, its apexes one pole at the centre.
 
 use std::f64::consts::TAU;
 
@@ -17,10 +18,10 @@ use crate::{
     topo::Brep,
 };
 
-/// The spindle torus about `frame`'s z axis, named under `feature`. Declines (`Unsupported`) a horn
-/// torus (`minor` within the tolerance of `major`: its two apexes meet in one point of the axis)
-/// and a tube centred on the axis (`major` of zero: a sphere); refuses (`InvalidInput`) radii that
-/// are not positive or a tube that clears the axis (`minor < major`: a ring torus).
+/// The spindle torus about `frame`'s z axis, named under `feature`; a horn torus (`minor` within
+/// the tolerance of `major`) too. Declines (`Unsupported`) a tube centred on the axis (`major` of
+/// zero: a sphere); refuses (`InvalidInput`) radii that are not positive or a tube that clears the
+/// axis (`minor < major`: a ring torus).
 pub fn spindle_torus(frame: &Frame, major: f64, minor: f64, feature: &str) -> Result<Brep> {
     if !(major.is_finite() && minor.is_finite()) || major < 0.0 || minor <= 0.0 {
         return Err(Error::InvalidInput("a spindle torus's radii must be positive".into()));
@@ -32,8 +33,17 @@ pub fn spindle_torus(frame: &Frame, major: f64, minor: f64, feature: &str) -> Re
         return Err(Error::InvalidInput("a tube that clears its axis is a ring torus".into()));
     }
     let apex = (minor * minor - major * major).sqrt();
+    let plane = Frame::new(frame.origin, -frame.y, frame.x)?;
     if apex <= tol::LINEAR {
-        return Err(Error::Unsupported("a horn torus, whose apexes meet in one point".into()));
+        // A horn torus: the tube circle touches the axis at the one point where both apexes meet.
+        // The solid is the whole disc turned about the axis, its meridian the whole circle drawn
+        // from that point round and back, in two halves: the point is a corner on the axis (the
+        // one pole of both faces, where every meridian passes), the far point the ring between.
+        let half = |start: f64| {
+            NamedSegment::new(Segment::Arc { center: Vec2::new(major, 0.0), radius: major, start, sweep: std::f64::consts::PI }, "tube")
+        };
+        let horn = Profile { loops: vec![ProfileLoop { segments: vec![half(std::f64::consts::PI), half(0.0)] }] };
+        return revolve(&horn, &plane, frame.origin, frame.z, TAU, feature);
     }
     // In the meridian (x out from the axis, y along it): the tube circle about (major, 0), from the
     // lower apex counter-clockwise round its far side to the upper one, then down the axis.
@@ -46,7 +56,6 @@ pub fn spindle_torus(frame: &Frame, major: f64, minor: f64, feature: &str) -> Re
             ],
         }],
     };
-    let plane = Frame::new(frame.origin, -frame.y, frame.x)?;
     revolve(&meridian, &plane, frame.origin, frame.z, TAU, feature)
 }
 
@@ -70,6 +79,21 @@ mod tests {
         let region = sector + tri;
         let x = (sector * sector_x + tri * (r / 3.0)) / region;
         (2.0 * PI * x * region, area)
+    }
+
+    #[test]
+    fn a_horn_torus_is_the_disc_turned_about_the_axis_it_touches() {
+        // Major = minor = 3: by Pappus, the disc of radius 3 whose centroid runs round a circle of
+        // radius 3 sweeps V = 2π·3·π3² = 54π², and its circle of length 2π·3, A = 2π·3·2π·3 = 36π².
+        let f = Frame::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let s = spindle_torus(&f, 3.0, 3.0, "t").unwrap();
+        let (v, a) = (crate::measure::volume(&s), crate::measure::area(&s));
+        assert!((v - 54.0 * PI * PI).abs() <= 1e-9 * v, "volume {v} against {}", 54.0 * PI * PI);
+        assert!((a - 36.0 * PI * PI).abs() <= 1e-9 * a, "area {a} against {}", 36.0 * PI * PI);
+        assert!(crate::check::check(&s).is_empty(), "{:?}", crate::check::check(&s));
+        // The two halves of the tube, meeting along the ring at the far side and at the pole.
+        assert_eq!(s.face_ids().count(), 2);
+        assert!(s.face_ids().all(|g| s.face(g).names.iter().any(|n| n.face == "tube")));
     }
 
     #[test]
@@ -113,9 +137,8 @@ mod tests {
     }
 
     #[test]
-    fn horn_rings_and_spheres_are_not_spindles() {
+    fn rings_and_spheres_are_not_spindles() {
         let f = Frame::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        assert!(matches!(spindle_torus(&f, 5.0, 5.0, "t"), Err(Error::Unsupported(_))));
         assert!(matches!(spindle_torus(&f, 0.0, 5.0, "t"), Err(Error::Unsupported(_))));
         assert!(matches!(spindle_torus(&f, 5.0, 3.0, "t"), Err(Error::InvalidInput(_))));
     }

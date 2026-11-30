@@ -465,17 +465,25 @@ fn the_rounded_shell_rungs_name_their_faces_for_history() -> Result<()> {
 }
 
 
-/// spindle_torus runs yack-build's rung first; a horn torus (tube radius equal to the ring's), which
-/// that rung declines, is still answered, by cadrs.
+/// spindle_torus runs yack-build's rung first, and it builds a horn torus too (tube radius equal
+/// to the ring's, since w-h2-87): two torus faces meeting at the centre, every face with a History
+/// origin, V = 2π²Rr² = 250π² and A = 4π²Rr = 100π² (R = r = 5).
 #[cfg(feature = "bakeoff")]
 #[test]
-fn a_horn_torus_falls_through_to_cadrs() -> Result<()> {
+fn a_horn_torus_is_built_natively() -> Result<()> {
+    use std::f64::consts::PI;
     use yack::bakeoff::built_by;
     let spindle = spindle_torus(&Frame::WORLD, 3.0, 5.0)?;
     assert_eq!(built_by(&spindle), "native");
     let horn = spindle_torus(&Frame::WORLD, 5.0, 5.0)?;
-    assert_eq!(built_by(&horn), "cadrs");
-    assert!(horn.check().is_empty() && horn.volume() > 0.0);
+    assert_eq!(built_by(&horn), "native");
+    assert!(horn.check().is_empty());
+    assert_eq!(horn.faces().len(), 2);
+    let found = audit("spindle_torus", &[], &horn);
+    assert!(found.is_empty(), "spindle_torus: {found:?}");
+    let (v, a) = (250.0 * PI * PI, 100.0 * PI * PI);
+    assert!((horn.volume() - v).abs() <= 1e-9 * v, "volume {} against {v}", horn.volume());
+    assert!((horn.area() - a).abs() <= 1e-9 * a, "area {} against {a}", horn.area());
     Ok(())
 }
 
@@ -764,19 +772,25 @@ fn the_springrep_draft_rung_names_its_faces_and_falls_through_to_cadrs() -> Resu
 }
 
 
-/// nurbs_solid runs yack-build's rung first; a NURBS cone (its apex row pinched to one pole), which
-/// that rung declines, is still answered, by cadrs.
+/// nurbs_solid runs yack-build's rung first, and it builds a NURBS cone too (its apex row pinched
+/// to one pole, since w-h2-87): a B-spline side and a plane base, every face with a History
+/// origin, V = πr²h/3 = 250π/3 (r = 5, h = 10).
 #[cfg(feature = "bakeoff")]
 #[test]
-fn a_nurbs_cone_falls_through_to_cadrs() -> Result<()> {
+fn a_nurbs_cone_is_built_natively() -> Result<()> {
     use yack::bakeoff::built_by;
     let c = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0]];
     let ring: Vec<Vec<Point3>> = c.iter().chain(c.first()).map(|&[x, y]| vec![[5.0 * x, 5.0 * y, 0.0].into(), [0.0, 0.0, 10.0].into()]).collect();
     let ku = [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
     let weights: Vec<Vec<f64>> = (0..9).map(|i| vec![if i % 2 == 0 { 1.0 } else { std::f64::consts::FRAC_1_SQRT_2 }; 2]).collect();
     let cone = nurbs_solid(&Frame::WORLD, [2, 1], [&ku, &[0.0, 0.0, 1.0, 1.0]], &ring, Some(&weights))?;
-    assert_eq!(built_by(&cone), "cadrs");
-    assert!(cone.check().is_empty() && cone.volume() > 0.0);
+    assert_eq!(built_by(&cone), "native");
+    assert!(cone.check().is_empty());
+    assert_eq!(cone.faces().len(), 2);
+    let found = audit("nurbs_solid", &[], &cone);
+    assert!(found.is_empty(), "nurbs_solid: {found:?}");
+    let v = 250.0 * std::f64::consts::PI / 3.0;
+    assert!((cone.volume() - v).abs() <= 1e-9 * v, "volume {} against {v}", cone.volume());
     Ok(())
 }
 

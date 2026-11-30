@@ -161,3 +161,18 @@ fn cut_swept_is_the_difference_with_the_swept_tool() {
     assert!(direct.check().is_empty());
     assert!((direct.volume() - two_step.volume()).abs() < 1e-3 * two_step.volume());
 }
+
+/// A native-built swept tool cadrs cannot take bridged (a sphere screwed into a coil: its cut
+/// leaves cadrs an open shell): cut_swept's cadrs rung cuts with the tool's twin, the same sweep
+/// by cadrs (brep-bench swept/coil-spring-pushed-aslant-through-plate, refused once cut_swept went
+/// native-first).
+#[test]
+fn a_native_spring_cadrs_cannot_take_bridged_is_cut_with_its_twin() {
+    let (o, z) = (Point3::from([0.0; 3]), Vec3::from([0.0, 0.0, 1.0]));
+    let coil = Motion::screw(o, z, rad(0.0), deg(1080.0), Lead::per_turn(1.5));
+    let spring = sphere(&Frame::at([2.0, 0.0, -12.0]), 0.4).unwrap().swept(&coil).unwrap();
+    let plate = block(&Frame::at([-15.0, -15.0, 0.0]), [30.0, 30.0, 4.0]).unwrap();
+    let cut = plate.cut_swept(&spring, &Motion::slide([3.0, 1.0, 18.0])).unwrap();
+    assert!(cut.check().is_empty());
+    assert!(cut.volume() < plate.volume());
+}

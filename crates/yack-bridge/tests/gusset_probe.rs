@@ -13,7 +13,7 @@ fn poly(pts: &[[f64; 2]]) -> Profile {
     let segments = (0..n)
         .map(|i| {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
-            NamedSegment::new(Segment::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) }, &format!("s{i}"))
+            NamedSegment::new(Segment::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(b[0], b[1]) }, format!("s{i}"))
         })
         .collect();
     Profile { loops: vec![ProfileLoop { segments }] }

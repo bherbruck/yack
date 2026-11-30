@@ -183,7 +183,7 @@ impl Solid {
             return Ok(self.clone());
         }
         firewall::op(op, &[self, tool], || {
-            // (a path motion: cadrs first, the native rung behind it until its bake-off)
+            // (a path motion or motions at once: cadrs first, the native rung behind it until its bake-off)
             let rungs = [
                 // native first (bake-off doc/donors.md: the 11 cases it builds, all equal to
                 // cadrs within 1e-9): the tool swept by yack-swept alone and taken away by
@@ -201,10 +201,21 @@ impl Solid {
                         })
                     },
                 },
-                ladder::Rung { name: "cadrs", run: &|| engine_cadrs::cut_swept(self, tool, motion) },
+                ladder::Rung {
+                    name: "cadrs",
+                    run: &|| {
+                        // operands a native rung built go to cadrs bridged; when cadrs cannot cut
+                        // with those, it cuts with their twins (the same ops run by cadrs), as when
+                        // cadrs built the whole chain (swarm/done/w-m03-coil-spring.md)
+                        engine_cadrs::cut_swept(self, tool, motion).or_else(|e| match (self.cadrs_twin(), tool.cadrs_twin()) {
+                            (None, None) => Err(e),
+                            (a, b) => engine_cadrs::cut_swept(a.as_ref().unwrap_or(self), b.as_ref().unwrap_or(tool), motion).map_err(|_| e),
+                        })
+                    },
+                },
             ];
             let [native, cadrs] = rungs;
-            ladder::ladder(op, &if motion.along_a_path() { [cadrs, native] } else { [native, cadrs] })
+            ladder::ladder(op, &if motion.cadrs_first() { [cadrs, native] } else { [native, cadrs] })
         })
     }
 

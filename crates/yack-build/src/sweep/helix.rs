@@ -191,9 +191,12 @@ fn self_contact(profile: &Profile, frame: &Frame, screw: &Helix, angle: f64) -> 
 }
 
 /// Screws `profile`, drawn on `frame`'s xy plane, through `angle` radians of `screw`. The
-/// profile's plane must hold the axis, and the profile must keep to one side of it and clear of
-/// itself a turn later; or its plane is square to the axis, a twisted extrusion. Caps are `start` and `end`; each side face is named after its profile
-/// segment.
+/// profile's plane holds the axis, and the profile must keep to one side of it and clear of
+/// itself a turn later; or its plane is square to the axis, a twisted extrusion; or it is tilted
+/// to both (a pipe's section square to the helix it follows). A tilted sweep is cut every quarter
+/// turn and kept only where the checker finds no two of its faces meeting: one that reaches its
+/// own next coil declines (`Unsupported`), so a further rung answers. Caps are `start` and `end`;
+/// each side face is named after its profile segment.
 pub fn helix(
     profile: &Profile,
     frame: &Frame,
@@ -211,19 +214,17 @@ pub fn helix(
     // A profile square to the axis rises as it turns, a twisted extrusion: each level holds one
     // turned copy of it, so it can never meet itself, and its outline may go round the axis.
     let square = frame.z.cross(axis).norm() <= tol::ANGULAR;
-    if !square
+    // A plane neither through the axis nor square to it: no turn-later contact test covers it, so
+    // its pieces are cut every quarter turn (coils a turn apart then share no edge) and the
+    // finished solid's own checker is its guard.
+    let tilted = !square
         && (frame.z.dot(axis).abs() > tol::ANGULAR
-            || (frame.origin - screw.origin).dot(frame.z).abs() > tol::LINEAR)
-    {
-        return Err(Error::Unsupported(
-            "a screw sweep's profile off a plane through its axis or square to it".into(),
-        ));
-    }
+            || (frame.origin - screw.origin).dot(frame.z).abs() > tol::LINEAR);
     if square && screw.rise.abs() <= tol::LINEAR {
         return invalid("a twisted extrusion must rise");
     }
     let mut profile = profile.normalized()?;
-    if !square {
+    if !square && !tilted {
         self_contact(&profile, frame, &screw, angle)?;
     }
     let (mut radius, mut far) = (0.0f64, frame.origin);
@@ -291,8 +292,15 @@ pub fn helix(
         velocity: Box::new(|p| screw.d3(p, 0.0)[1]),
         end_frame,
         screw: Some(screw),
+        turn_cut: if tilted { 0.25 * TAU } else { TAU },
     };
-    assemble(&loops, frame, &motion, feature)
+    match assemble(&loops, frame, &motion, feature) {
+        Err(Error::InvalidResult(issues)) if tilted => Err(Error::Unsupported(format!(
+            "a tilted screw sweep that meets itself: {}",
+            issues.first().map_or("", String::as_str)
+        ))),
+        built => built,
+    }
 }
 
 /// `p`'s track from turn 0 to `angle` of `screw`: degree-7 Hermite pieces through the helix's
@@ -428,6 +436,9 @@ pub struct Motion<'a> {
     pub end_frame: Frame,
     /// The screw, where the motion is one: then a segment along its axis sweeps a cylinder.
     pub screw: Option<Helix>,
+    /// The turn between a screw's cuts: a whole turn, or less where faces a turn apart must share
+    /// no edge for the checker to see them meet.
+    pub turn_cut: f64,
 }
 
 /// The solid `loops` sweep moving by `m` from the start cap in `frame`: its caps, and a side face
@@ -442,13 +453,15 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
         let c = NurbsCurve::new(m.degree, m.knots.clone(), (m.column)(p), None)?;
         Ok(Curve::Nurbs(Box::new(c)))
     };
-    // The turns the sweep is cut at: its ends, and each whole turn of a screw between them.
+    // The turns the sweep is cut at: its ends, and each `turn_cut` (a whole turn) of a screw
+    // between them.
     let mut cuts = vec![Cut::Start(m.range.0)];
     if let Some(sc) = m.screw {
-        let mut t = m.range.0 + TAU;
+        let step = if m.turn_cut > tol::ANGULAR { m.turn_cut } else { TAU };
+        let mut t = m.range.0 + step;
         while t < m.range.1 - tol::ANGULAR {
             cuts.push(Cut::Turn(sc, t));
-            t += TAU;
+            t += step;
         }
     }
     cuts.push(Cut::End(m.range.1));
@@ -612,6 +625,7 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
             for row in 0..nu {
                 net.extend(cols.iter().filter_map(|c| c.get(row).copied()));
             }
+            let rail_w = w.clone();
             let weights = w.map(|w| (0..nu).flat_map(|_| w.iter().copied()).collect());
             let surface = Surface::Nurbs(Box::new(NurbsSurface::new(
                 (m.degree, r.degree),
@@ -624,7 +638,40 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
             let (_, su, sv) = surface.d1(m.range.0, 0.5);
             let (p, d) = r_mid(r)?;
             let outward = d.cross((m.velocity)(p));
-            let face = b.add_face(surface, su.cross(sv).dot(outward) < 0.0, name);
+            let flipped = su.cross(sv).dot(outward) < 0.0;
+            // Cut finer than a whole turn (a tilted screw sweep): one face per span on the one
+            // surface, each between the segment's copies at its two cuts, so that faces a turn
+            // apart share no edge and the checker sees them meet. A screw's turn is rigid, so the
+            // copy at turn t is the rail with its control points moved and its weights kept.
+            if let Some(sc) = m.screw.filter(|_| m.turn_cut < TAU - tol::ANGULAR) {
+                let mut seps = vec![first_edge];
+                for (k, cut) in cuts.iter().enumerate() {
+                    let Cut::Turn(_, t) = *cut else { continue };
+                    let moved: Vec<Point3> = pts.iter().map(|&q| sc.at(q, t)).collect();
+                    let copy = NurbsCurve::new(r.degree, r.knots.clone(), moved, rail_w.clone())?;
+                    let (Some(&v0), Some(&v1)) = (here.verts.get(k), next.verts.get(k)) else {
+                        return Err(Error::Numerical("a tilted screw sweep's cut has no corner".into()));
+                    };
+                    seps.push(b.add_edge(Curve::Nurbs(Box::new(copy)), (0.0, 1.0), v0, v1));
+                }
+                seps.push(last_edge);
+                let pieces = spans.iter().zip(seps.iter().zip(seps.iter().skip(1))).zip(next.rings.iter().zip(&here.rings));
+                for (((from, to), (&sep0, &sep1)), (&ring_next, &ring_here)) in pieces {
+                    let piece = b.add_face(surface.clone(), flipped, name.clone());
+                    b.add_loop(
+                        piece,
+                        vec![
+                            coedge(sep0, false, affine(Vec2::new(from.t(), 0.0), Vec2::new(0.0, 1.0))),
+                            coedge(ring_next, false, affine(Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0))),
+                            coedge(sep1, true, affine(Vec2::new(to.t(), 0.0), Vec2::new(0.0, 1.0))),
+                            coedge(ring_here, true, affine(Vec2::ZERO, Vec2::new(1.0, 0.0))),
+                        ],
+                    );
+                    faces.push(piece);
+                }
+                continue;
+            }
+            let face = b.add_face(surface, flipped, name);
             let mut lp = vec![coedge(
                 first_edge,
                 false,

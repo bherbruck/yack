@@ -24,7 +24,7 @@ fn a_bridged_pointed_cone_sweeps_as_cadrs_own() {
     let own = yack_glue::primitive(&mut k, &place, yack_glue::Prim::Cone { bottom: 7.0 * 25f64.to_radians().tan(), top: 0.0, height: 7.0 })
         .unwrap()
         .0;
-    dump("cadrs's own", &k.get(own).unwrap());
+    dump("cadrs's own", k.get(own).unwrap());
     let id = k.insert(body);
     let m = k.mass_properties(id).unwrap();
     assert!((m.volume - yack_measure::volume(&spike)).abs() < 1e-9 * m.volume, "{} vs springrep's", m.volume);

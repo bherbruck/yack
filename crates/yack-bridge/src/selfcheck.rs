@@ -61,7 +61,7 @@ fn probes(body: &Body) -> Vec<P3> {
         let nrm = f.surf.normal(uv.x, uv.y);
         let n = if f.sense { nrm } else { -nrm };
         let len = n.norm();
-        if !(len > 0.0) || !p.coords.iter().all(|x| x.is_finite()) {
+        if len.is_nan() || len <= 0.0 || !p.coords.iter().all(|x| x.is_finite()) {
             continue;
         }
         let step: V3 = n * (step_len / len);
