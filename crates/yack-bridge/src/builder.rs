@@ -65,13 +65,48 @@ impl Builder {
         &self.b
     }
 
-    /// The built `Brep`, or `InvalidResult` with springrep's checker's issues.
+    /// The built `Brep`, or `InvalidResult` with springrep's checker's issues. Before the checker,
+    /// the canonical forms springrep's kernel takes for granted and its checker does not test: every
+    /// line's direction is unit (its parameter is arc length). A body that breaks one declines
+    /// (`Unsupported`), so it never reaches a native rung that trusts it.
     pub fn finish(self) -> Result<Brep> {
+        if let Some(e) = self.b.edge_ids().find(|&e| matches!(&self.b.edge(e).curve, Some(Curve::Line(l)) if (l.dir.norm() - 1.0).abs() > yack_tol::ANGULAR)) {
+            return Err(Error::Unsupported(format!("bridge: the line of edge {e:?} has a direction that is not unit (its parameter is not arc length)")));
+        }
         let issues = check::check(&self.b);
         if issues.is_empty() {
             Ok(self.b)
         } else {
             Err(Error::InvalidResult(issues.into_iter().map(|i| i.message).collect()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yack_geom::Line;
+    use yack_math::kernel::Vec3;
+
+    /// A builder with one edge on the line from the origin along `dir`, over `range`.
+    fn one_line(dir: Vec3, range: (f64, f64)) -> Builder {
+        let mut b = Builder::new();
+        let start = b.vertex(Point3::new(0.0, 0.0, 0.0), 0.0);
+        let end = b.vertex(Point3::new(10.0, 0.0, 0.0), 0.0);
+        b.edge(Curve::Line(Line { origin: Point3::new(0.0, 0.0, 0.0), dir }), range, start, end, 0.0);
+        b
+    }
+
+    #[test]
+    fn a_line_whose_direction_is_not_unit_declines() {
+        let r = one_line(Vec3::new(10.0, 0.0, 0.0), (0.0, 1.0)).finish();
+        assert!(matches!(&r, Err(Error::Unsupported(why)) if why.contains("not unit")), "{r:?}");
+    }
+
+    #[test]
+    fn a_unit_line_goes_on_to_the_checker() {
+        // a lone edge is no solid, so the checker refuses it, but not as a non-unit line
+        let r = one_line(Vec3::new(1.0, 0.0, 0.0), (0.0, 10.0)).finish();
+        assert!(!matches!(&r, Err(Error::Unsupported(why)) if why.contains("not unit")), "{r:?}");
     }
 }

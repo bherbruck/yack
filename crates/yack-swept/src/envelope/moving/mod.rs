@@ -741,4 +741,19 @@ mod tests {
         let want = std::f64::consts::FRAC_PI_2;
         assert!((v - want).abs() < 1e-6, "volume {v}, want {want}");
     }
+
+    /// The same quarter turn made of two eighth turns through a `Then` (one parameter, both motions at once: the same turn with
+    /// poses that differ in the last bits). It was refused until the fitted sheet's end tangents were exact and tangent contacts
+    /// within a hair of an edge were merged.
+    #[test]
+    fn a_then_of_two_eighth_turns_about_the_middle_sweeps_the_quarter_turns_volume() {
+        let cube = primitive::block(&Frame::WORLD, Vec3::new(1.0, 1.0, 1.0), "c").unwrap();
+        let eighth = |a: f64, b: f64| Motion::Turn { origin: Vec3::new(0.5, 0.5, 0.0), axis: Vec3::new(0.0, 0.0, 1.0), from: a, to: b };
+        let q = std::f64::consts::FRAC_PI_4;
+        let motion = Motion::Then(Box::new(eighth(0.0, q)), Box::new(eighth(0.0, q)));
+        let solid = sweep(&cube, &motion, "s").unwrap();
+        let v = yack_measure::volume(&solid);
+        let want = std::f64::consts::FRAC_PI_2;
+        assert!((v - want).abs() < 1e-6, "volume {v}, want {want}");
+    }
 }

@@ -230,6 +230,46 @@ fn segment(op: &'static str, s: &Segment, scale: Option<f64>) -> Result<yack_pro
     })
 }
 
+/// [`profile`] with each NURBS segment springrep's own conversion does not take (a rational one,
+/// a periodic one of degree other than 3) given as yack-build's exact pieces
+/// ([`yack_build::extrude_nurbs::nurbs_segments`]: arcs, ellipse arcs, splines or rational Bézier
+/// pieces), every piece named as its segment. A profile with no such segment declines: it is
+/// [`profile`]'s.
+pub(crate) fn profile_nurbs(op: &'static str, p: &Profile) -> Result<yack_profile::Profile> {
+    let mut n = 0usize;
+    let mut converted = false;
+    let mut loops = Vec::new();
+    for l in core::iter::once(p.outer()).chain(p.holes()) {
+        let mut segments = Vec::new();
+        for (s, label) in l.segments().iter().zip(l.labels()) {
+            let name = match label {
+                Some(t) => format!("{SEGMENT}{}", t.as_str()),
+                None => format!("{SEGMENT}s{n}"),
+            };
+            n = n.saturating_add(1);
+            let nurbs = match s {
+                Segment::Nurbs { degree, knots, ctrl, weights: Some(w) } => Some((*degree, knots, ctrl, Some(w.as_slice()), false)),
+                Segment::PeriodicSpline { degree, knots, ctrl } if *degree != 3 => Some((*degree, knots, ctrl, None, true)),
+                _ => None,
+            };
+            let Some((degree, knots, ctrl, weights, periodic)) = nurbs else {
+                segments.push(yack_profile::NamedSegment::new(segment(op, s, None)?, name));
+                continue;
+            };
+            converted = true;
+            let ctrl: Vec<SrVec2> = ctrl.iter().map(|&c| p2(c)).collect();
+            let degree = usize::try_from(degree).unwrap_or(usize::MAX);
+            let pieces = yack_build::extrude_nurbs::nurbs_segments(degree, knots, &ctrl, weights, periodic).map_err(|e| error(op, e))?;
+            segments.extend(pieces.into_iter().map(|piece| yack_profile::NamedSegment::new(piece, name.clone())));
+        }
+        loops.push(yack_profile::ProfileLoop { segments });
+    }
+    if !converted {
+        return Err(Error::new(ErrorKind::Unsupported, op, "a profile with no rational or periodic NURBS segment"));
+    }
+    Ok(yack_profile::Profile { loops })
+}
+
 /// Each segment's face part as [`profile`] names it (`seg:<label>` / `seg:s<n>`), through every
 /// loop, outer first.
 pub(crate) fn segment_parts(p: &Profile) -> Vec<String> {

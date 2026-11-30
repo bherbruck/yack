@@ -426,11 +426,36 @@ pub(crate) fn split(
                     halves.iter().filter(|x| x.alive && x.end == node).count(),
                 );
                 let piece = halves.get(h).map_or(usize::MAX, |x| x.trim.piece);
+                // Each live trim at the node: its place in the list, piece, direction, ends in
+                // the parameter plane, whether a cut's twin, and for an arrival the trim a walk
+                // takes on from it.
+                let at_node: Vec<String> = halves
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| x.alive && (x.start == node || x.end == node))
+                    .map(|(i, x)| {
+                        format!(
+                            "{i}: piece {} {} ({:.6}, {:.6}) to ({:.6}, {:.6}) {} node {} to {}, twin {:?}, then {:?}",
+                            x.trim.piece,
+                            if x.trim.forward { "fwd" } else { "back" },
+                            x.trim.uv0.x,
+                            x.trim.uv0.y,
+                            x.trim.uv1.x,
+                            x.trim.uv1.y,
+                            if x.start == node { "leaves" } else { "arrives" },
+                            x.start,
+                            x.end,
+                            x.twin,
+                            if x.end == node { next(i) } else { None }
+                        )
+                    })
+                    .collect();
                 return Err(broken(&format!(
-                    "a region's boundary does not close: after {} trims it enters trim {h} (piece {piece}) again, not its start {h0}; node {node} (vertex {vertex}) at uv ({:.6}, {:.6}) has {leaving} trims leaving and {arriving} arriving; {} trims live of {}",
+                    "a region's boundary does not close: after {} trims it enters trim {h} (piece {piece}) again, not its start {h0}; node {node} (vertex {vertex}) at uv ({:.6}, {:.6}) has {leaving} trims leaving and {arriving} arriving [{}]; {} trims live of {}",
                     cyc.len(),
                     uv.x,
                     uv.y,
+                    at_node.join("; "),
                     halves.iter().filter(|x| x.alive).count(),
                     halves.len()
                 )));

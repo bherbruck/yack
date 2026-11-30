@@ -12,6 +12,7 @@ mod along;
 mod by_faces;
 mod envelope;
 pub mod legs;
+mod together;
 
 use yack_base::kernel::{Error, Result};
 use yack_math::kernel::{Point3, Vec3};
@@ -41,6 +42,9 @@ pub enum Motion {
     /// Carried along `path` over its parameters `range`, the solid given where it is at
     /// `range.0`, its frame following `law`.
     Along { path: yack_geom::Curve, range: (f64, f64), law: Law },
+    /// These motions all at once over one parameter: each leg is at its own fraction of itself, applied in order at every
+    /// instant (the first places the solid, the next carries it on), about the axes as given. Slides and turns only.
+    Together(Vec<Motion>),
 }
 
 /// How a solid's frame turns as it is carried along a path.
@@ -72,6 +76,7 @@ fn envelope_slides(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep> 
             envelope::sweep::solid(body, &envelope::motion::Motion::Slide(*by), feature)
         }
         Motion::Along { path, range, law } => along::swept(body, path, *range, *law, feature),
+        Motion::Together(legs) => together::swept(body, legs, feature),
         _ => Err(Error::Unsupported("the envelope strategy answers slides only so far".into())),
     }
 }

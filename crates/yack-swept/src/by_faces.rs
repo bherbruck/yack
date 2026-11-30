@@ -244,6 +244,7 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
     let kept = &kept;
     match motion {
         Motion::Along { .. } => Err(Error::Unsupported("by faces: a motion along a path".into())),
+        Motion::Together(_) => Err(Error::Unsupported("by faces: several motions at once".into())),
         Motion::Slide { by } => {
             let length = by.norm();
             if length <= yack_tol::LINEAR {

@@ -27,6 +27,7 @@ pub fn moved(leg: &Motion) -> Result<Transform> {
     match leg {
         Motion::Slide { by } => Ok(Transform::translation(*by)),
         Motion::Along { .. } => Err(Error::Unsupported("a leg along a path".into())),
+        Motion::Together(_) => Err(Error::Unsupported("a leg of several motions at once".into())),
         Motion::Turn { axis_point, axis, from, to } => {
             from_start(*from)?;
             Ok(Transform::rotation(*axis_point, unit(axis)?, *to))

@@ -158,3 +158,114 @@ fn read_long_line_vectors_as_unit_lines() {
     // tol: round-off of a closed-form volume
     assert!((vu - 24.0).abs() < 1e-9 && (vl - vu).abs() < 1e-9, "volumes {vu} and {vl}");
 }
+
+/// A 2-D curve record at a reader's parameter: a `LINE`, or a B-spline (non-rational here).
+fn uv_at(f: &File, id: u64, t: f64) -> [f64; 2] {
+    if f.part(id, "LINE").is_some() {
+        let q = numbers(f, reference(f, id, "LINE", 1), "CARTESIAN_POINT", 1);
+        let w = vector(f, reference(f, id, "LINE", 2));
+        return [q[0] + t * w[0], q[1] + t * w[1]];
+    }
+    let a = f.part(id, "B_SPLINE_CURVE_WITH_KNOTS").unwrap();
+    let deg = usize::try_from(a.get(1).and_then(Param::int).unwrap()).unwrap();
+    let pts = a.get(2).and_then(Param::list).unwrap().iter().filter_map(Param::reference);
+    let ctrl: Vec<yack_math::kernel::Point3> = pts
+        .map(|p| numbers(f, p, "CARTESIAN_POINT", 1))
+        .map(|c| yack_math::kernel::Point3::new(c[0], c[1], 0.0))
+        .collect();
+    let (m, k) = (numbers(f, id, "B_SPLINE_CURVE_WITH_KNOTS", 6), numbers(f, id, "B_SPLINE_CURVE_WITH_KNOTS", 7));
+    let knots = m.iter().zip(&k).flat_map(|(&m, &k)| std::iter::repeat_n(k, m as usize)).collect();
+    let c = yack_geom::NurbsCurve::new(deg, knots, ctrl, None).unwrap();
+    let p = c.eval(t);
+    [p.x, p.y]
+}
+
+/// A cylinder whose top circle the kernel runs a period on, `(2π, 4π)` (its pcurves moved to
+/// match): written, each PCURVE of that circle read where a STEP reader reads the circle, at
+/// its start vertex's angle in `[0, 2π)` on, gives the circle's own point, on the plane and on
+/// the cylinder (whose STEP parameters are the kernel's).
+#[test]
+fn a_circle_run_a_period_on_keeps_its_pcurves_on_it() {
+    use yack_geom::Curve;
+    use yack_math::kernel::Frame;
+    use yack_topo::PCurve;
+    use std::f64::consts::TAU;
+    let b = yack_build::primitive::cylinder(&Frame::WORLD, 2.0, 3.0, "c").unwrap();
+    let mut e = entities(&b);
+    let top = |x: &yack_topo::Edge| match &x.curve {
+        Some(Curve::Circle(c)) => c.frame.origin.z > 1.0,
+        _ => false,
+    };
+    let k = e.edges.iter().position(top).unwrap();
+    let ed = &mut e.edges[k];
+    ed.range = (ed.range.0 + TAU, ed.range.1 + TAU);
+    for c in e.coedges.iter_mut().filter(|c| c.edge.index() == k) {
+        if let PCurve::Affine { origin, dir } = c.pcurve {
+            c.pcurve = PCurve::Affine { origin: origin - dir * TAU, dir };
+        }
+    }
+    let on = yack_topo::Brep::from_parts(e).unwrap();
+    let text = yack_step::write(&on, "on").unwrap();
+    let f = yack_p21::parse(&text).unwrap();
+    let place = |ax: u64| -> [Vec<f64>; 4] {
+        let o = numbers(&f, reference(&f, ax, "AXIS2_PLACEMENT_3D", 1), "CARTESIAN_POINT", 1);
+        let z = numbers(&f, reference(&f, ax, "AXIS2_PLACEMENT_3D", 2), "DIRECTION", 1);
+        let x = numbers(&f, reference(&f, ax, "AXIS2_PLACEMENT_3D", 3), "DIRECTION", 1);
+        let y = vec![z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        [o, x, y, z]
+    };
+    let mut checked = 0_usize;
+    for (&id, ent) in &f.entities {
+        if !ent.is("EDGE_CURVE") {
+            continue;
+        }
+        let g = reference(&f, id, "EDGE_CURVE", 3);
+        let Some(sc) = f.part(g, "SURFACE_CURVE").or_else(|| f.part(g, "SEAM_CURVE")) else { continue };
+        let c3 = sc.get(1).and_then(Param::reference).unwrap();
+        let Some(ci) = f.part(c3, "CIRCLE") else { continue };
+        let [o, x, y, _] = place(ci.get(1).and_then(Param::reference).unwrap());
+        if o[2] < 1.0 {
+            continue;
+        }
+        let r = ci.get(2).and_then(Param::real).unwrap();
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
+        // A vertex's angle in [0, 2π), as a reader takes it (a hair below 2π is 0).
+        let angle = |k: usize| {
+            let v = reference(&f, reference(&f, id, "EDGE_CURVE", k), "VERTEX_POINT", 1);
+            let p = numbers(&f, v, "CARTESIAN_POINT", 1);
+            let d: Vec<f64> = (0..3).map(|i| p[i] - o[i]).collect();
+            let t = dot(&d, &y).atan2(dot(&d, &x)).rem_euclid(TAU);
+            if TAU - t < 1e-9 { 0.0 } else { t } // tol: round-off of an angle
+        };
+        let (t0, t1) = (angle(1), angle(2));
+        let run = if t1 > t0 { t1 - t0 } else { t1 + TAU - t0 };
+        let circle = |t: f64| -> Vec<f64> { (0..3).map(|i| o[i] + r * (t.cos() * x[i] + t.sin() * y[i])).collect() };
+        for pc in sc.get(2).and_then(Param::list).unwrap().iter().filter_map(Param::reference) {
+            let s = reference(&f, pc, "PCURVE", 1);
+            let rep = reference(&f, pc, "PCURVE", 2);
+            let items = f.part(rep, "DEFINITIONAL_REPRESENTATION").and_then(|a| a.get(1));
+            let c2 = items.and_then(Param::list).unwrap().iter().find_map(Param::reference).unwrap();
+            for i in 0..=8 {
+                let t = t0 + run * f64::from(i) / 8.0;
+                let uv = uv_at(&f, c2, t);
+                let on_surface: Vec<f64> = if let Some(pl) = f.part(s, "PLANE") {
+                    let [po, px, py, _] = place(pl.get(1).and_then(Param::reference).unwrap());
+                    (0..3).map(|i| po[i] + uv[0] * px[i] + uv[1] * py[i]).collect()
+                } else {
+                    let cy = f.part(s, "CYLINDRICAL_SURFACE").unwrap();
+                    let [co, cx, cy2, cz] = place(cy.get(1).and_then(Param::reference).unwrap());
+                    let cr = cy.get(2).and_then(Param::real).unwrap();
+                    let (cu, cs) = (uv[0].cos(), uv[0].sin());
+                    (0..3).map(|i| co[i] + cr * (cu * cx[i] + cs * cy2[i]) + uv[1] * cz[i]).collect()
+                };
+                for (a, z) in on_surface.iter().zip(circle(t)) {
+                    // tol: round-off of a written and read real
+                    assert!((a - z).abs() < 1e-9, "PCURVE off its CIRCLE at t = {t}");
+                }
+            }
+            checked += 1;
+        }
+    }
+    // the top circle's plane and cylinder pcurves (two per edge, if the circle is cut in two)
+    assert!(checked >= 2 && checked.is_multiple_of(2), "{checked} pcurves checked");
+}

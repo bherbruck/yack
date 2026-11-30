@@ -494,7 +494,7 @@ pub(crate) fn trace(
         };
         let bad = branches.get_mut(i).map(|br| std::mem::take(&mut br.ends)).unwrap_or_default();
         if bad.is_empty() {
-            return Err(e);
+            return Err(describe_failure(e, a, b, branches.get(i)));
         }
         let is_bad = |p: Point3| bad.iter().any(|q| q.dist(p) <= tol::LINEAR);
         crossings.retain(|&c| !is_bad(c));
@@ -693,6 +693,35 @@ fn merge_crossings(
         }
     }
     kept
+}
+
+/// The fit's error with the branch it failed on: the size, the ends and the surfaces, on one line.
+fn describe_failure(e: Error, a: &Surface, b: &Surface, br: Option<&Branch>) -> Error {
+    let Error::Numerical(why) = e else {
+        return e;
+    };
+    let Some(br) = br else {
+        return Error::Numerical(why);
+    };
+    let tries = |from: usize, to: usize| {
+        let (points, uvs) = (br.points.get(from..to), br.uvs.get(from..to));
+        match (points, uvs) {
+            (Some(points), Some(uvs)) => {
+                match IntersectionCurve::fit_near(points, Some(uvs), a.clone(), b.clone(), br.closed)
+                {
+                    Ok(_) => "fits".to_string(),
+                    Err(e) => format!("{e}"),
+                }
+            }
+            _ => "none".to_string(),
+        }
+    };
+    let n = br.points.len();
+    let (short_end, short_start) = (tries(0, n.saturating_sub(1)), tries(1, n));
+    Error::Numerical(format!(
+        "{why} (branch points {:?}; uvs {:?}; without its last point: {short_end}; without its first: {short_start})",
+        br.points, br.uvs
+    ))
 }
 
 /// Each branch's fitted curve, or the index of the first branch that does not fit and why.

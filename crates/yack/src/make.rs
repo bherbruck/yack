@@ -206,15 +206,27 @@ pub fn extrude(frame: &Frame, profile: &Profile, height: f64) -> Result<Solid> {
     if height < 0.0 {
         return reversed("extrude", frame, extrude(frame, profile, height.abs()));
     }
-    firewall::op("extrude", &[], || {
-        ladder::two(
-            "extrude",
-            &|| {
+    let op = "extrude";
+    let springrep = || {
         let feature = engine::feature();
-        let op = "extrude";
         engine::made(&feature, op, sweep::extrude(&engine::profile(op, profile, None)?, &engine::frame(frame), height, &feature))
-    },
-            &|| engine_cadrs::sweep_profile("extrude", frame, profile, height, false),
+    };
+    let cadrs = || engine_cadrs::sweep_profile("extrude", frame, profile, height, false);
+    // a profile with a rational or periodic NURBS segment as yack-build's exact pieces, before
+    // cadrs (bake-off doc/donors.md: 5 bench cases, each equal to cadrs or nearer the case values)
+    let native = || {
+        let feature = engine::feature();
+        let made = sweep::extrude(&engine::profile_nurbs(op, profile)?, &engine::frame(frame), height, &feature);
+        engine::invalid_declines(op, engine::made(&feature, op, made))
+    };
+    firewall::op(op, &[], || {
+        ladder::ladder(
+            op,
+            &[
+                ladder::Rung { name: "springrep", run: &springrep },
+                ladder::Rung { name: "native", run: &native },
+                ladder::Rung { name: "cadrs", run: &cadrs },
+            ],
         )
     })
 }
@@ -233,20 +245,30 @@ pub fn revolve(frame: &Frame, profile: &Profile, angle: Angle) -> Result<Solid> 
     if !(angle.radians() > 0.0 && angle.radians() <= core::f64::consts::TAU) {
         return Err(Error::invalid("revolve", "angle", format!("{}° is not above 0° and at most a full turn", angle.degrees())));
     }
-    firewall::op("revolve", &[], || {
-        ladder::two(
-            "revolve",
-            &|| {
+    let op = "revolve";
+    let axis = engine::v3(frame.z().vec());
+    let springrep = || {
         let feature = engine::feature();
-        let op = "revolve";
         let sketch = engine::profile(op, profile, None)?;
-        let axis = engine::v3(frame.z().vec());
-        engine::made(&feature, 
+        engine::made(&feature, op, sweep::revolve(&sketch, &engine::meridian(frame), engine::p3(frame.origin()), axis, angle.radians(), &feature))
+    };
+    let cadrs = || engine_cadrs::sweep_profile("revolve", frame, profile, angle.radians(), true);
+    // a profile with a rational or periodic NURBS segment as yack-build's exact pieces, before
+    // cadrs (bake-off doc/donors.md: 5 bench cases, each equal to cadrs or nearer the case values)
+    let native = || {
+        let feature = engine::feature();
+        let sketch = engine::profile_nurbs(op, profile)?;
+        let made = sweep::revolve(&sketch, &engine::meridian(frame), engine::p3(frame.origin()), axis, angle.radians(), &feature);
+        engine::invalid_declines(op, engine::made(&feature, op, made))
+    };
+    firewall::op(op, &[], || {
+        ladder::ladder(
             op,
-            sweep::revolve(&sketch, &engine::meridian(frame), engine::p3(frame.origin()), axis, angle.radians(), &feature),
-        )
-    },
-            &|| engine_cadrs::sweep_profile("revolve", frame, profile, angle.radians(), true),
+            &[
+                ladder::Rung { name: "springrep", run: &springrep },
+                ladder::Rung { name: "native", run: &native },
+                ladder::Rung { name: "cadrs", run: &cadrs },
+            ],
         )
     })
 }

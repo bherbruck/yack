@@ -443,7 +443,11 @@ fn key(p: Vec3) -> [u64; 3] {
             return Ok(None);
         };
         let surface = self.face_surface(b, b.coedge_face(c))?;
-        let curve = self.curve_2d(&c2)?;
+        // In the parameter a reader takes on a periodic curve, not the kernel's (a seam run a
+        // period on): the edge's curve is written whole, and read from its base period.
+        let edge = b.edge(b.coedge(c).edge);
+        let shift = edge.curve.as_ref().map_or(0.0, |cu| period_shift(cu, edge.range.0));
+        let curve = self.curve_2d(&if shift == 0.0 { c2 } else { c2.shifted(shift) })?;
         let ctx = match self.context_2d {
             Some(id) => id,
             None => {
@@ -707,6 +711,29 @@ fn step_scale(s: &Surface) -> Option<Vec2> {
 
 /// The most samples a fitted pcurve takes before the writer leaves the coedge without one.
 const MAX_PCURVE_SAMPLES: usize = 4096;
+
+/// What a STEP reader's parameter on a periodic `curve` is, less the kernel's, for an edge that
+/// starts at the kernel's `t0`: the reader takes a periodic curve's parameter at the edge's start
+/// vertex in its base period, `[a, a + p)` (a circle's or an ellipse's `[0, 2π)`), so an edge
+/// the kernel runs a period on (an ellipsoid's seam on `(2π, 5π/2)`) is read whole periods back.
+/// Zero for a curve that is not periodic.
+fn period_shift(curve: &Curve, t0: f64) -> f64 {
+    let Some(p) = curve.period().filter(|p| *p > 0.0 && p.is_finite()) else { return 0.0 };
+    let a = curve.domain().0;
+    -((t0 - a) / p).floor() * p
+}
+
+impl Curve2 {
+    /// The pcurve read at `t + s` where it was at `t`: its parameter moved by `s`.
+    fn shifted(self, s: f64) -> Curve2 {
+        match self {
+            Curve2::Line { origin, dir } => Curve2::Line { origin: origin - dir * s, dir },
+            Curve2::Spline { degree, knots, ctrl, weights } => {
+                Curve2::Spline { degree, knots: knots.iter().map(|k| k + s).collect(), ctrl, weights }
+            }
+        }
+    }
+}
 
 /// Coedge `c`'s pcurve in its face's STEP surface parameters. An affine pcurve is a line, and on a
 /// plane a line or a spline is mapped exactly onto it; any other is a cubic through the coedge's
