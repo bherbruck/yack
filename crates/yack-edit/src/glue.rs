@@ -28,7 +28,10 @@ pub fn offset(b: &Brep, distance: f64) -> Result<Brep> {
     let by: BTreeMap<FaceId, f64> = b.face_ids().map(|f| (f, distance)).collect();
     let sharp = if distance > 0.0 { crate::tweak::drop_vanishing_rounds(b, &by).ok().flatten() } else { None };
     if distance > 0.0 && closes_exactly(sharp.as_ref().map_or(b, |(s, _)| s), distance) {
-        return Err(Error::Unsupported("an offset that closes a hole exactly (its faces meet at its axis)".into()));
+        // The faces' moves cannot follow a hole that closes onto its axis; the band grows it
+        // exactly where it applies (planes and whole walls: its rims' tubes are horn tori).
+        return crate::erode_band::grow(b, distance, "offset")
+            .map_err(|_| Error::Unsupported("an offset that closes a hole exactly (its faces meet at its axis)".into()));
     }
     // A solid of plane faces with a concave edge is grown by its band, exactly: the faces' moves
     // and their mitred rounds go wrong at a reflex corner grown far (an L's inner corner grown past
@@ -269,18 +272,22 @@ mod tests {
     }
 
     #[test]
-    fn an_offset_that_closes_a_hole_declines() {
+    fn an_offset_that_closes_a_hole_is_the_bands_or_declines() {
         // brep-bench offset/drilled-plate-grown-by-its-hole: a 20 × 20 × 4 plate with a bore of
-        // radius 3, grown by 3, closes the bore, which this offset would build wrong (V 6317.2
-        // where the case is 6300.9).
+        // radius 3, grown by 3, closes the bore, which the faces' moves would build wrong (V 6317.2
+        // where the case is 6300.9); the band builds it (its closed form is checked in erode_band).
         let plate = crate::primitive::block(&Frame::WORLD.translated(Vec3::new(-10.0, -10.0, 0.0)), Vec3::new(20.0, 20.0, 4.0), "p").unwrap();
         let bore = crate::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(0.0, 0.0, -1.0)), 3.0, 6.0, "b").unwrap();
         let drilled = crate::boolean::difference(&plate, &bore).unwrap();
-        assert!(matches!(super::offset(&drilled, 3.0), Err(crate::Error::Unsupported(_))));
+        assert!(super::offset(&drilled, 3.0).is_ok());
         // Short of the bore's radius it still answers, and past it (the bore filled, its rims
         // dimpled).
         assert!(super::offset(&drilled, 2.0).is_ok());
         assert!(super::offset(&drilled, 4.0).is_ok());
+        // A ball's pocket of radius 3 closes exactly too, and no band takes a ball's face: declined.
+        let ball = crate::primitive::sphere(&Frame::WORLD.translated(Vec3::new(0.0, 0.0, 4.0)), 3.0, "s").unwrap();
+        let pocketed = crate::boolean::difference(&plate, &ball).unwrap();
+        assert!(matches!(super::offset(&pocketed, 3.0), Err(crate::Error::Unsupported(_))));
     }
 
     #[test]

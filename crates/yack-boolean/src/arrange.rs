@@ -434,8 +434,16 @@ pub(crate) fn split(
                     .enumerate()
                     .filter(|(_, x)| x.alive)
                     .map(|(i, x)| {
+                        // How a walk leaving the node by this trim, or by the reverse of an arrival,
+                        // reads it: the angles the ordering turns on, and the length of the chord.
+                        let leaves = if x.start == node { Some(x.trim.clone()) } else if x.end == node { Some(x.trim.reversed()) } else { None };
+                        let reach = 0.05 * x.length.min(1e300);
+                        let read = leaves.map_or_else(String::new, |t| {
+                            let d = g.departure(&t, reach, uv);
+                            format!(", departs tangent {:.9} chord {:.9} far ({:.3e}, {:.3e}) reach {:.3e}", d.tangent, d.chord, d.far.x, d.far.y, reach)
+                        });
                         format!(
-                            "{i}: piece {} {} vertices {} to {} t {:.6} to {:.6} ({:.6}, {:.6}) to ({:.6}, {:.6}) {} node {} to {}, twin {:?}, then {:?}",
+                            "{i}: piece {} {} vertices {} to {} t {:.6} to {:.6} ({:.6}, {:.6}) to ({:.6}, {:.6}) {} node {} to {}, twin {:?}, then {:?}{read}",
                             x.trim.piece,
                             if x.trim.forward { "fwd" } else { "back" },
                             x.trim.v0,

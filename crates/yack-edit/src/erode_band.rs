@@ -6,8 +6,9 @@
 //! two-sided slab over each face, a tube about each edge and a ball at each vertex. The boundary
 //! lies strictly inside the band, so the one subtraction meets no face of the solid.
 //!
-//! Two kinds of solid are built: one of plane faces and straight edges, and one turned about an
-//! axis (see [`crate::grow_turned`]). Any other declines.
+//! Two kinds of solid are built: one turned about an axis (see [`crate::grow_turned`]), and one of
+//! plane faces and whole cylinder walls bounded by straight edges and whole circles. Any other
+//! declines.
 
 use crate::{
     Error, Result, boolean,
@@ -37,14 +38,16 @@ pub(crate) fn erode(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
 /// faces and straight edges, or one turned about an axis; `None` for any other. A shell's wall is
 /// `s` ∩ the band over its walls, `skip` its openings.
 pub(crate) fn band(s: &Brep, skip: &[FaceId], d: f64, feature: &str, naming: Naming) -> Option<Result<Brep>> {
-    if let Some(b) = planar_band(s, skip, d, feature, naming) {
-        return Some(b);
+    // A turned solid keeps its turned pieces; the rest of planes and whole walls take the plane band.
+    if crate::grow_turned::turned(s) {
+        return Some(crate::grow_turned::turned_band(s, skip, d, feature, naming));
     }
-    crate::grow_turned::turned(s).then(|| crate::grow_turned::turned_band(s, skip, d, feature, naming))
+    planar_band(s, skip, d, feature, naming)
 }
 
 
-/// `s` grown by `d`, where `s` has plane faces and straight edges only: the solid and the band
+/// `s` grown by `d`, where `s` has plane faces and whole cylinder walls, straight edges and whole
+/// circles only (see [`planar_band`]): the solid and the band
 /// within `d` of its boundary, `S ⊕ B_d = S ∪ (∂S ⊕ B_d)`. Its outside is the band's: the slabs'
 /// fronts named for their faces, tubes `<feature>.round_e<k>`, balls `<feature>.corner_v<k>`.
 pub(crate) fn grow(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
@@ -55,13 +58,27 @@ pub(crate) fn grow(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
     boolean::union(s, &band)
 }
 
-/// The band within `d` of the boundary of `s` when every face is a plane bounded by straight
-/// edges: each face's polygon (with its holes) extruded `d` to either side, a cylinder of radius
-/// `d` along each edge and a ball at each vertex. `None` where a face or an edge is of another kind.
+/// The band within `d` of the boundary of `s` when every face is a plane or a whole cylinder wall
+/// and every edge a line or a whole circle: each plane's region (holes too) extruded `d` to either
+/// side, each wall's band of radii `ρ ± d` turned about its axis (clipped at the axis, which a whole
+/// wall's band covers from the other side), a cylinder of radius `d` along each line, a torus of
+/// tube `d` about each circle (a spindle or horn torus where the circle's radius is no more than
+/// `d`) and a ball at each vertex an edge ends at. `None` where a face or an edge is of another kind.
 fn planar_band(s: &Brep, skip: &[FaceId], d: f64, feature: &str, naming: Naming) -> Option<Result<Brep>> {
-    let planar = s.face_ids().all(|f| matches!(s.face(f).surface, Surface::Plane(_)))
-        && s.edge_ids().all(|e| matches!(s.edge(e).curve, Some(Curve::Line(_))));
-    if !planar {
+    let faces = s.face_ids().all(|f| match &s.face(f).surface {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(_) => wall(s, f).is_some(),
+        _ => false,
+    });
+    let edges = s.edge_ids().all(|e| {
+        seam(s, e)
+            || match &s.edge(e).curve {
+                Some(Curve::Line(_)) => true,
+                Some(Curve::Circle(_)) => whole(s, e),
+                _ => false,
+            }
+    });
+    if !(faces && edges) {
         return None;
     }
     Some(planar_pieces(s, skip, d, feature, naming).and_then(|pieces| {
@@ -70,37 +87,105 @@ fn planar_band(s: &Brep, skip: &[FaceId], d: f64, feature: &str, naming: Naming)
     }))
 }
 
+/// Whether edge `e` is a seam: both its uses on one face.
+fn seam(s: &Brep, e: crate::topo::EdgeId) -> bool {
+    matches!(s.edge_uses(e), [a, b] if s.coedge_face(*a) == s.coedge_face(*b))
+}
+
+/// Whether edge `e` runs once all the way round its curve, from a vertex back to it.
+fn whole(s: &Brep, e: crate::topo::EdgeId) -> bool {
+    let x = s.edge(e);
+    x.start == x.end && (x.range.1 - x.range.0).abs() >= std::f64::consts::TAU - tol::ANGULAR
+}
+
+/// A whole cylinder wall's axis point and direction, radius and the heights along the axis of its
+/// two rails: a cylinder face bounded by two whole circles about its axis (and its seam). `None` for
+/// any other face.
+fn wall(s: &Brep, f: FaceId) -> Option<(Vec3, Vec3, f64, f64, f64)> {
+    let face = s.face(f);
+    let Surface::Cylinder(c) = &face.surface else { return None };
+    let (o, k) = (c.frame.origin, c.frame.z);
+    let mut heights: Vec<f64> = Vec::new();
+    for &lp in &face.loops {
+        for &co in &s.lp(lp).coedges {
+            let e = s.coedge(co).edge;
+            if seam(s, e) {
+                continue;
+            }
+            let Some(Curve::Circle(r)) = &s.edge(e).curve else { return None };
+            let off = r.frame.origin - o;
+            let on_axis = (off - k * off.dot(k)).norm() <= tol::LINEAR;
+            if !(whole(s, e) && on_axis && r.frame.z.cross(k).norm() <= tol::TANGENT && (r.radius - c.radius).abs() <= tol::LINEAR) {
+                return None;
+            }
+            heights.push(off.dot(k));
+        }
+    }
+    heights.sort_by(f64::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() <= tol::LINEAR);
+    match heights.as_slice() {
+        &[z0, z1] => Some((o, k, c.radius, z0, z1)),
+        _ => None,
+    }
+}
+
 /// The pieces of [`planar_band`].
 fn planar_pieces(s: &Brep, skip: &[FaceId], d: f64, feature: &str, naming: Naming) -> Result<Vec<Brep>> {
     let mut pieces = Vec::new();
     for f in s.face_ids().filter(|f| !skip.contains(f)) {
-        pieces.push(crate::grow_turned::named_all(slab(s, f, d)?, naming.of_slab(s, f, feature)));
+        let piece = match wall(s, f) {
+            Some(w) => wall_slab(w, d, feature)?,
+            None => slab(s, f, d)?,
+        };
+        pieces.push(crate::grow_turned::named_all(piece, naming.of_slab(s, f, feature)));
     }
     for e in s.edge_ids() {
-        if crate::grow_turned::only_on(s, e, skip) {
+        if seam(s, e) || crate::grow_turned::only_on(s, e, skip) {
             continue;
         }
         let x = s.edge(e);
-        let (a, b) = (s.vertex(x.start).point, s.vertex(x.end).point);
-        let along = b - a;
-        let Some(dir) = along.unit() else { continue };
-        let frame = Frame::from_axis(a, dir)?;
-        let tube = yack_build::primitive::cylinder(&frame, d, along.norm(), feature)?;
+        let tube = match &x.curve {
+            Some(Curve::Circle(c)) if c.radius > d + tol::LINEAR => yack_build::primitive::torus(&c.frame, c.radius, d, feature)?,
+            // The tube reaches the circle's axis: the whole disc about the circle turned (a horn torus
+            // where the radii are equal).
+            Some(Curve::Circle(c)) => yack_build::spindle::spindle_torus(&c.frame, c.radius, d, feature)?,
+            _ => {
+                let (a, b) = (s.vertex(x.start).point, s.vertex(x.end).point);
+                let along = b - a;
+                let Some(dir) = along.unit() else { continue };
+                yack_build::primitive::cylinder(&Frame::from_axis(a, dir)?, d, along.norm(), feature)?
+            }
+        };
         pieces.push(crate::grow_turned::named_all(tube, [FaceName::new(feature, format!("round_e{}", e.index()))].into()));
     }
-    // A vertex none of whose edges a tube is laid about lies on the skipped faces alone.
-    let lone: std::collections::BTreeSet<_> = s.vertex_ids().filter(|&v| {
-        !skip.is_empty()
-            && s.edge_ids().filter(|&e| s.edge(e).start == v || s.edge(e).end == v).all(|e| crate::grow_turned::only_on(s, e, skip))
-    }).collect();
-    for v in s.vertex_ids().filter(|v| !lone.contains(v)) {
+    // A ball at each vertex a tube ends at; one only on whole circles (and seams) lies inside their
+    // tori, and one whose edges' tubes are all skipped lies on the skipped faces alone.
+    let ends = |v: crate::topo::VertexId| {
+        s.edge_ids().filter(|&e| (s.edge(e).start == v || s.edge(e).end == v) && !seam(s, e) && !whole(s, e)).collect::<Vec<_>>()
+    };
+    for v in s.vertex_ids() {
+        let tubes = ends(v);
+        if tubes.is_empty() || (!skip.is_empty() && tubes.iter().all(|&e| crate::grow_turned::only_on(s, e, skip))) {
+            continue;
+        }
         let ball = yack_build::primitive::sphere(&Frame::WORLD.translated(s.vertex(v).point), d, feature)?;
         pieces.push(crate::grow_turned::named_all(ball, [FaceName::new(feature, format!("corner_v{}", v.index()))].into()));
     }
     Ok(pieces)
 }
 
-/// Face `f`'s polygon, its holes too, extruded from `d` behind it to `d` before it.
+/// A whole cylinder wall's two-sided slab: radii `ρ − d` (or the axis) to `ρ + d` between its
+/// rails, turned about its axis.
+fn wall_slab((o, k, r, z0, z1): (Vec3, Vec3, f64, f64, f64), d: f64, feature: &str) -> Result<Brep> {
+    use crate::grow_turned::Piece;
+    let (r0, r1) = ((r - d).max(0.0), r + d);
+    let corners = [Vec2::new(r0, z0), Vec2::new(r1, z0), Vec2::new(r1, z1), Vec2::new(r0, z1)];
+    let region: Vec<Piece> = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(&a, &b)| Piece::Line(a, b)).collect();
+    crate::grow_turned::turn(&region, (o, k), "band", feature)
+}
+
+/// Face `f`'s region, its holes too, extruded from `d` behind it to `d` before it: its loops of
+/// straight edges by their corners, a whole circle as one.
 fn slab(s: &Brep, f: FaceId, d: f64) -> Result<Brep> {
     let face = s.face(f);
     let Surface::Plane(pl) = &face.surface else {
@@ -111,29 +196,34 @@ fn slab(s: &Brep, f: FaceId, d: f64) -> Result<Brep> {
         let q = p - fr.origin;
         Vec2::new(q.dot(fr.x), q.dot(fr.y))
     };
-    let loops: Vec<ProfileLoop> = face
-        .loops
-        .iter()
-        .map(|&lp| {
-            // The loop's corners in turn, each coedge's start.
-            let corners: Vec<Vec2> = s
-                .lp(lp)
-                .coedges
-                .iter()
-                .map(|&c| {
-                    let co = s.coedge(c);
-                    let x = s.edge(co.edge);
-                    local(s.vertex(if co.reversed { x.end } else { x.start }).point)
-                })
-                .collect();
-            let segments = corners
-                .iter()
-                .zip(corners.iter().cycle().skip(1))
-                .map(|(&a, &b)| crate::named(Segment::Line { a, b }, "band"))
-                .collect();
-            ProfileLoop { segments }
-        })
-        .collect();
+    let mut loops: Vec<ProfileLoop> = Vec::new();
+    for &lp in &face.loops {
+        let coedges = &s.lp(lp).coedges;
+        if let [c] = coedges.as_slice()
+            && let Some(Curve::Circle(circle)) = &s.edge(s.coedge(*c).edge).curve
+        {
+            // A loop that is one whole circle, run the way the face's loop runs it.
+            let ccw = (circle.frame.z.dot(fr.z) > 0.0) != s.coedge(*c).reversed;
+            let segment = Segment::Circle { center: local(circle.frame.origin), radius: circle.radius, ccw: ccw != face.reversed };
+            loops.push(ProfileLoop { segments: vec![crate::named(segment, "band")] });
+            continue;
+        }
+        // The loop's corners in turn, each coedge's start.
+        let corners: Vec<Vec2> = coedges
+            .iter()
+            .map(|&c| {
+                let co = s.coedge(c);
+                let x = s.edge(co.edge);
+                local(s.vertex(if co.reversed { x.end } else { x.start }).point)
+            })
+            .collect();
+        let segments = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&a, &b)| crate::named(Segment::Line { a, b }, "band"))
+            .collect();
+        loops.push(ProfileLoop { segments });
+    }
     let profile = Profile { loops };
     sweep::extrude(&profile, &fr.translated(fr.z * -d), 2.0 * d, "band")
 }
@@ -157,6 +247,31 @@ mod tests {
         assert!((v - 106.0 * PI).abs() < 1e-7 * v, "{v} against {}", 106.0 * PI);
         assert!(wall.face_ids().all(|f| !wall.face(f).names.is_empty()));
         assert!(wall.face_ids().any(|f| wall.face(f).names.iter().any(|n| n.face.starts_with("inner_f"))));
+    }
+
+    #[test]
+    fn a_drilled_plate_grown_by_its_holes_radius_fills_the_hole_and_dimples_its_ends() {
+        // brep-bench offset/drilled-plate-grown-by-its-hole: the plate [−10, 10]² × [0, 4] less the
+        // hole of radius ρ = 3 along z, grown by d = ρ. The hole fills; over each end a point is
+        // within d of the plate only within d of the rim, so the end dips in a dimple, the inside of
+        // the horn torus about the rim, down to a cusp on the axis. Against the plate grown whole
+        // (V₀, A₀, Steiner for a box), each end loses, by Pappus over the meridian half plane with
+        // u = ρ − r, 2π∫₀^ρ r(d − √(d² − u²)) dr = 2π(d³/2 − πd³/4 + d³/3), and swaps its disc
+        // πρ² for the dimple 2π∫₀^{π/2} (ρ − d cos t) d dt = 2πd²(π/2 − 1).
+        let (a, b, c, d) = (20.0, 20.0, 4.0, 3.0);
+        let plate = yack_build::primitive::block(&Frame::WORLD.translated(Vec3::new(-10.0, -10.0, 0.0)), Vec3::new(a, b, c), "p").unwrap();
+        let drill = yack_build::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(0.0, 0.0, -1.0)), d, 6.0, "h").unwrap();
+        let drilled = boolean::difference(&plate, &drill).unwrap();
+        let grown = crate::glue::offset(&drilled, d).unwrap();
+        let v0 = a * b * c + 2.0 * (a * b + b * c + c * a) * d + PI * (a + b + c) * d * d + 4.0 / 3.0 * PI * d.powi(3);
+        let a0 = 2.0 * (a * b + b * c + c * a) + 2.0 * PI * (a + b + c) * d + 4.0 * PI * d * d;
+        let v = v0 - 2.0 * 2.0 * PI * d.powi(3) * (5.0 / 6.0 - PI / 4.0);
+        let area = a0 - 2.0 * PI * d * d + 2.0 * 2.0 * PI * d * d * (PI / 2.0 - 1.0);
+        let (gv, ga) = (crate::measure::volume(&grown), crate::measure::area(&grown));
+        assert!((gv - v).abs() < 1e-9 * v, "{gv} against {v}");
+        assert!((ga - area).abs() < 1e-9 * area, "{ga} against {area}");
+        assert!(crate::check::check(&grown).is_empty());
+        assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
     }
 
     fn measure_z(s: &Brep, f: FaceId) -> f64 {

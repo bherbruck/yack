@@ -181,7 +181,7 @@ fn axis(s: &Brep) -> Option<(Point3, Vec3)> {
 }
 
 /// A closed region of the meridian half plane: lines and arcs, anticlockwise.
-enum Piece {
+pub(crate) enum Piece {
     Line(Vec2, Vec2),
     /// Centre, radius, from angle, sweep (signed).
     Arc(Vec2, f64, f64, f64),
@@ -300,7 +300,7 @@ fn slab(s: &Brep, f: FaceId, (back, d): (f64, f64), (o, k): (Point3, Vec3), at: 
 }
 
 /// `region` turned once about the axis `(o, k)`, its faces named `<feature>.<name>`.
-fn turn(region: &[Piece], (o, k): (Point3, Vec3), name: &str, feature: &str) -> Result<Brep> {
+pub(crate) fn turn(region: &[Piece], (o, k): (Point3, Vec3), name: &str, feature: &str) -> Result<Brep> {
     let segments = region
         .iter()
         .map(|piece| {

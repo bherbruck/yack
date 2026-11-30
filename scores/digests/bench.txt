@@ -1,5 +1,5 @@
-# Solid::digest() per result (cargo xtask digest); tree f62e15e+a88846ca
-# reason: M4: square-bar marched edge tolerance, wrapped-piece distance, exact-tangent sheet fit, planar key along-path native first (snapshot 42)
+# Solid::digest() per result (cargo xtask digest); tree 70f8c53+c846a7e2
+# reason: M4: band growth for drilled plates through the horn torus (DP1), rolling round between a plane and a coaxial torus (-186) (snapshot 43)
 boolean/box-minus-through-cylinder a383360aa7cad335c1244b4fd0f92fecf2e3d5223cb2ca561f8e01868942566e
 boolean/boxes-common 6ca20909349786779d9a0e4c4be4544baf4933abea25fa93b059c8e87d5ef91d
 boolean/boxes-cut 73fe72cd0177fde9fe6237ddcb2f3ba0e951e5218eb4576198cd4bfd058b6c68
@@ -112,7 +112,7 @@ edit/frustum-rim-bevel-deleted 5ca9ba1a2fc0bb2d4b71b635a6da08754dd79ff5254bb6d30
 edit/frustum-rim-round-deleted bed07fa3736f0de413031d1bcef0b4ce7a222e1b48858ef8428defa536f535b8
 edit/frustum-ring-groove-deleted 85e6600427d71864af8d099065f28d20dac0a275ea600b9388356982ce167e10
 edit/half-torus-both-rims-rounds-deleted 01439ddec16ec6b80919c36033c4f260f64defe26f090407b08bdde0b743e871
-edit/half-torus-outer-rim-round-deleted 30ac45db9fb75b1a35b27a88ef089bc1a17f34a657d48a17d574900ec89e641c
+edit/half-torus-outer-rim-round-deleted 4828332968c8514b55b34fdc47d45ae848359479a4de5b79d3b903c1a839ecb3
 edit/hemisphere-rim-round-deleted 98fc88eec4a1ef98d820b8e3c913c1b10e561112a7102b2d81793a16e49db128
 edit/hole-both-rim-rounds-deleted c8803a9ed62163426c58be6bcf8548bb89a351a9a03467a3749aea54e769a58c
 edit/hole-deleted 1a8b11ce87095a418ba3fd4a220b3fa47335937fc3cccb217883b3f949deca8f
@@ -213,7 +213,7 @@ offset/cone-grown 045c48c0944c4e81c658014b3d66a286d592435e2cde5d4079629411cdbc9a
 offset/cylinder-cut-at-thirty-degrees-grown 636aa29ad3ee0b771900ac6127deaea42a59d703c1f1221ff5220af781244d68
 offset/cylinder-grown 5df1046ad6760a0e67330ab4ba614a8cba76fbb9f1d140a1dc4fbc369769e474
 offset/drilled-plate-grown 8a0e110e7816ab7be8e2a455b4d8758125be73c40c0e90c3ccdbb6af39663010
-offset/drilled-plate-grown-by-its-hole 7005de0f4e2608c20aca61311091428c9b0468c4818ca02a23797c074d506b7f
+offset/drilled-plate-grown-by-its-hole 5f5455dce699153a6cce925f41451f0ab7ad9c11f08ce65ebb234b84c384c49b
 offset/drilled-plate-grown-past-its-hole 88d239798a376dd36fbf9cc14358057949e64d3c3e8c431745bedec51bda9bc0
 offset/dumbbell-split 069fdabdf9ee98533080408bfae7dd0df0929393f152eb268378190d951184d6
 offset/elliptic-cylinder-grown 204b58f4bca01a02e63da9802457b2795c4aa50b8a0000161f569acf8652d5a1

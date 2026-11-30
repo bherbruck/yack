@@ -65,6 +65,8 @@ fn along_profile(surface: &Surface, o: Point3, up: Vec3, p: Point3) -> Option<f6
         Surface::Plane(_) => Some(radial),
         Surface::Cylinder(_) | Surface::Cone(_) => Some(height),
         Surface::Sphere(sp) => Some(radial.atan2((p - sp.frame.origin).dot(up))),
+        // The angle round the tube's centre in the half plane, from the outward radial direction.
+        Surface::Torus(t) => Some((height - (t.frame.origin - o).dot(up)).atan2(radial - t.major)),
         _ => None,
     }
 }
@@ -97,6 +99,53 @@ fn edge_span(s: &Brep, x: EdgeId, surface: &Surface, o: Point3, up: Vec3) -> Opt
         }
         _ => None,
     }
+}
+
+/// The circle of radius `r` that rolls between a torus's meridian and the other face's line in the half plane (a torus against a plane,
+/// cylinder or cone, not against another torus): its centre, and its contact point on `a` and on `b`. The rolling circle lies inside the
+/// material of a `convex` edge and outside it of a concave one, so its centre is `r` inside (outside) each face: on the line shifted
+/// by `r` against (along) the normal, and on the circle about the tube's centre of radius `rho - r` (`rho + r`). Of the two places those
+/// meet, the one nearer the edge point `k`. `None` where the faces are not so, or the circles miss.
+fn rolling(a: &Face, b: &Face, k: Vec2, r: f64, convex: bool, o: Point3, up: Vec3) -> Option<(Vec2, Vec2, Vec2)> {
+    let tube = |f: &Face| match &f.surface {
+        Surface::Torus(t) => Some((Vec2::new(t.major, (t.frame.origin - o).dot(up)), t.minor)),
+        _ => None,
+    };
+    let (swap, (centre, rho), line) = match (tube(a), tube(b)) {
+        (Some(c), None) => (true, c, b),
+        (None, Some(c)) => (false, c, a),
+        _ => return None,
+    };
+    if !matches!(line.surface, Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)) {
+        return None;
+    }
+    let s = if convex { 1.0 } else { -1.0 };
+    let n = line.normal;
+    let d = perp(n);
+    let base = k - n * (s * r);
+    let reach = rho - s * r;
+    if reach <= 0.0 {
+        return None;
+    }
+    let w = base - centre;
+    let (half, c0) = (d.dot(w), w.dot(w) - reach * reach);
+    let disc = half * half - c0;
+    if disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let pick = [-half + root, -half - root]
+        .into_iter()
+        .map(|t| base + d * t)
+        .min_by(|p, q| (*p - k).dot(*p - k).total_cmp(&((*q - k).dot(*q - k))))?;
+    let on_line = pick + n * (s * r);
+    let from = pick - centre;
+    let len = from.dot(from).sqrt();
+    if len <= f64::MIN_POSITIVE {
+        return None;
+    }
+    let on_tube = centre + from * (rho / len);
+    Some(if swap { (pick, on_tube, on_line) } else { (pick, on_line, on_tube) })
 }
 
 /// `s` with the circular edge `e`, between the face `face` and its other face, chamfered by
@@ -151,6 +200,7 @@ fn turned(s: &Brep, e: EdgeId, face: FaceId, along_face: f64, along_other: f64, 
             Surface::Cylinder(c) => c.frame.z.cross(up).norm() <= 1e-9 && (c.frame.origin - o).cross(up).norm() <= 1e-9, // tol: a cosine, and a distance
             Surface::Sphere(sp) => (sp.frame.origin - o).cross(up).norm() <= 1e-9, // tol: a distance
             Surface::Cone(c) => c.frame.z.cross(up).norm() <= 1e-9 && (c.frame.origin - o).cross(up).norm() <= 1e-9, // tol: a cosine, and a distance
+            Surface::Torus(t) => t.frame.z.cross(up).norm() <= 1e-9 && (t.frame.origin - o).cross(up).norm() <= 1e-9, // tol: a cosine, and a distance
             _ => false,
         };
         if !about_axis {
@@ -175,6 +225,12 @@ fn turned(s: &Brep, e: EdgeId, face: FaceId, along_face: f64, along_other: f64, 
         if (t.dot(other) < 0.0) == convex { t } else { -t }
     };
     let (ta, tb) = (toward(a.normal, b.normal), toward(b.normal, a.normal));
+    // A round against a torus: the rolling circle's centre is where the offset of the other face's line (or of a circle) meets the
+    // offset of the tube's meridian circle, found directly (the foot-along-the-face way below is for lines).
+    let rolled = if round { rolling(&a, &b, k, along_face, convex, o, up) } else { None };
+    if round && rolled.is_none() && (matches!(a.surface, Surface::Torus(_)) || matches!(b.surface, Surface::Torus(_))) {
+        return Err(Error::Unsupported("a turned round against a torus that no circle rolls between".into()));
+    }
     let go = |face: &Face, t: Vec2, d: f64| -> Result<(Vec2, Vec2)> {
         let (p, n) = face.along(shifted(face, k), t, d).ok_or_else(|| Error::Unsupported("a turned chamfer along a face of this kind".into()))?;
         Ok((unshifted(face, p), n))
@@ -193,8 +249,11 @@ fn turned(s: &Brep, e: EdgeId, face: FaceId, along_face: f64, along_other: f64, 
     } else {
         (along_face, along_other, 0.0)
     };
-    let (pa, _) = go(&a, ta, along_face)?;
-    let (pb, _) = go(&b, tb, along_other)?;
+    let (pa, pb) = match rolled {
+        Some((_, pa, pb)) => (pa, pb),
+        None => (go(&a, ta, along_face)?.0, go(&b, tb, along_other)?.0),
+    };
+    let along_face = if rolled.is_some() { (pa - k).norm().max((pb - k).norm()) } else { along_face };
     // Both contact points lie on their faces (one may be on the axis: the chamfer then runs to its apex).
     for (face, p) in [(first, pa), (second, pb)] {
         if p.x < -tol::LINEAR || !crate::measure::face_at(s, space(p)).is_some_and(|(g, d)| g == face && d <= 10.0 * tol::LINEAR) {
@@ -233,7 +292,7 @@ fn turned(s: &Brep, e: EdgeId, face: FaceId, along_face: f64, along_other: f64, 
         if norm <= tol::LINEAR {
             return Err(Error::InvalidInput("a round on a flat edge".into()));
         }
-        let centre = k + sum * (radius / (half_turn / 2.0).sin() / norm);
+        let centre = rolled.map_or_else(|| k + sum * (radius / (half_turn / 2.0).sin() / norm), |(c, _, _)| c);
         let angle = |p: Vec2| (p.y - centre.y).atan2(p.x - centre.x);
         let start = angle(pa);
         let mut sweep = angle(pb) - start;
