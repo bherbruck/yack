@@ -18,6 +18,20 @@ fn missing(what: &str) -> Error {
 /// A pole piece's ends closer than this share of its parameter span to a cut's are the cut's.
 const POLE_MARGIN: f64 = 1e-9; // tol: a share of a parameter span, not a length
 
+/// The parameter-plane image of `trim`'s end at parameter `t` on `surface`: `own` where it puts the
+/// surface within [`tol::LINEAR`] of the curve's point there, else the curve's point projected, if
+/// that lies nearer. A trim that follows another piece's curve, merged into it within the marched
+/// fit's error, keeps its own piece's images, which can lie that far off the curve's end.
+fn consistent_image(surface: &Surface, trim: &Trim, t: f64, own: Vec2) -> Vec2 {
+    let at = trim.point(t);
+    let gap = |uv: Vec2| surface.eval(uv.x, uv.y).dist(at);
+    if gap(own) <= tol::LINEAR {
+        return own;
+    }
+    let projected = trim.uv(surface, t, own);
+    if gap(projected) < gap(own) { projected } else { own }
+}
+
 impl<'a> Work<'a> {
     /// A trim along canonical piece `ci` from vertex `start`; `along` breaks the tie for a closed
     /// piece, by the direction the trim must run at the piece's middle.
@@ -121,6 +135,12 @@ impl<'a> Work<'a> {
                         return Err(missing("trim end"));
                     };
                     (tr.uv0, tr.uv1) = (uv0, uv1);
+                    // A piece merged into another's curve is drawn on that curve now, but its images
+                    // are those of its own: where they lie off the curve's ends, they are the curve's.
+                    if ci != pi && base.curve.is_some() {
+                        tr.uv0 = consistent_image(&face.dom.surface, &tr, tr.t0, uv0);
+                        tr.uv1 = consistent_image(&face.dom.surface, &tr, tr.t1, uv1);
+                    }
                     trims.push(tr);
                 }
             }
@@ -397,4 +417,72 @@ pub(super) fn seeds_for<'p>(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{Circle, Curve, Torus};
+    use crate::math::{Frame, Vec3};
+    use std::rc::Rc;
+
+    /// The finishing torus's resting circle: a torus (major 27, minor 2) whose bottom circle, radius
+    /// 27 at z = 41, is the exact curve a marched copy of it strays from near the tangency.
+    fn ring() -> (Surface, Trim) {
+        let torus = Surface::Torus(Torus {
+            frame: Frame::new(Vec3::new(0.0, 0.0, 43.0), Vec3::Z, Vec3::X).unwrap(),
+            major: 27.0,
+            minor: 2.0,
+        });
+        let circle = Curve::Circle(Circle {
+            frame: Frame::new(Vec3::new(0.0, 0.0, 41.0), Vec3::Z, Vec3::X).unwrap(),
+            radius: 27.0,
+        });
+        let (t0, t1) = (0.017_534_327 / 27.0, 0.052_682_715 / 27.0);
+        let trim = Trim {
+            piece: 52,
+            forward: true,
+            curve: Some(Rc::new(circle)),
+            pole: Vec3::ZERO,
+            t0,
+            t1,
+            map: UvMap::Projected,
+            uv0: Vec2::ZERO,
+            uv1: Vec2::ZERO,
+            v0: 78,
+            v1: 80,
+        };
+        (torus, trim)
+    }
+
+    #[test]
+    fn a_merged_trims_ends_inside_the_marched_fits_error_are_the_exact_curves() {
+        // w-h2's measurements of the dome: the pool vertices, the marched copy's ends, lie 1.0e-5 and
+        // 9.0e-5 radially inside the exact circle; the own images are those of the vertices.
+        let (torus, trim) = ring();
+        for (t, inside) in [(trim.t0, 1.0e-5), (trim.t1, 9.0e-5)] {
+            let end = trim.point(t);
+            let scale = 1.0 - inside / 27.0;
+            let vertex = Vec3::new(end.x * scale, end.y * scale, end.z);
+            let own = torus.project(vertex);
+            assert!(torus.eval(own.x, own.y).dist(end) > 0.5 * inside, "the own image is off the curve's end");
+            let image = consistent_image(&torus, &trim, t, own);
+            let gap = torus.eval(image.x, image.y).dist(end);
+            assert!(gap <= 1e-9, "the image is {gap:e} from the curve's end"); // tol: a rounding bound, far inside LINEAR
+            // The neighbouring trim of the circle's next piece meets this vertex at the image of the
+            // curve's own end (its own image was fine): one node, within NODE_GAP, not two.
+            let neighbour = torus.project(end);
+            let apart = ((image.x - neighbour.x).powi(2) + (image.y - neighbour.y).powi(2)).sqrt();
+            assert!(apart <= 1e-9, "the corrected image is {apart:e} from the neighbour's"); // tol: rounding, far inside NODE_GAP
+        }
+    }
+
+    #[test]
+    fn an_image_within_the_tolerance_of_the_curves_end_is_kept() {
+        let (torus, trim) = ring();
+        let end = trim.point(trim.t0);
+        let scale = 1.0 - 5e-8 / 27.0; // tol: half of tol::LINEAR, an image inside it is kept
+        let own = torus.project(Vec3::new(end.x * scale, end.y * scale, end.z));
+        assert_eq!(consistent_image(&torus, &trim, trim.t0, own), own);
+    }
 }

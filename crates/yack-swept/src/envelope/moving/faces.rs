@@ -78,36 +78,84 @@ fn coord_of(ctx: &Ctx, map: &CharMap, f: usize, tau: f64, p: Point3, hint: Optio
     map.coord(tau, uv)
 }
 
-/// The faces the grazing curve of face `f` sweeps.
-fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usize, usize)]) -> Result<Vec<Side>> {
+/// How far an edge's piece `pg` lies from `map`'s curve at `tau`: the greatest, over five places along it, of the distance from the piece's
+/// point to the curve's own point at that point's coordinate; `None` where the curve has no point there.
+fn seam_distance(ctx: &Ctx, map: &CharMap, f: usize, tau: f64, pg: &yack_boolean::pieces::PieceGeom) -> Option<f64> {
+    let face = ctx.faces.get(f)?;
+    let curve = pg.curve.as_ref()?;
+    let mut worst = 0.0f64;
+    for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        let p = curve.eval(pg.range.0 + (pg.range.1 - pg.range.0) * t);
+        let x = map.coord(tau, face.surface.project(p))?;
+        worst = worst.max(map.point(tau, x)?.dist(p));
+    }
+    Some(worst)
+}
+
+/// The link a piece of the cut of the body at `tau` (`cut`, its vertices and pieces shifted by `shift` and `pshift` in the result) makes in
+/// `plane`, where it lies on `map`'s curve: for a cut curve of the face, where the curve's branch holds it; for an edge's piece
+/// (`edge`), where it lies on the curve all along. Whether it made one.
+fn cut_link(
+    ctx: &Ctx,
+    map: &CharMap,
+    f: usize,
+    plane: &mut Plane,
+    at: (f64, &crate::envelope::cut::Cut, usize, usize),
+    pid: usize,
+    edge: bool,
+) -> Result<bool> {
+    let (tau, cut, shift, pshift) = at;
     let face = ctx.faces.get(f).ok_or_else(|| missing("face"))?;
+    let pg = cut.pieces.get(pid).ok_or_else(|| missing("piece"))?;
+    let Some(curve) = pg.curve.as_ref() else {
+        return if edge { Ok(false) } else { Err(Error::Numerical("a grazing curve with no curve".into())) };
+    };
+    let near = |t: f64| curve.eval(pg.range.0 + (pg.range.1 - pg.range.0) * t);
+    if edge {
+        // On the curve at the places along it: the curve's own point at the piece's coordinate there is the piece's point.
+        if !seam_distance(ctx, map, f, tau, pg).is_some_and(|d| d <= 1e-7 * ctx.size.max(1.0)) { // tol: relative, one place
+            return Ok(false);
+        }
+    } else if !map.holds(tau, face.surface.project(near(0.5))) {
+        return Ok(false);
+    }
+    // Each end read on the side of a seam its piece reaches it from.
+    let hint_a = coord_of(ctx, map, f, tau, near(0.05), None); // tol: a share of the piece, near its start
+    let hint_b = coord_of(ctx, map, f, tau, near(0.95), None);
+    let (Some(&pa), Some(&pb)) = (cut.pool.get(pg.v0), cut.pool.get(pg.v1)) else {
+        return Err(missing("vertex"));
+    };
+    let (Some(xa), Some(xb)) = (coord_of(ctx, map, f, tau, pa, hint_a), coord_of(ctx, map, f, tau, pb, hint_b)) else {
+        return Err(Error::Numerical("a face's grazing curve where the span starts or ends has no place".into()));
+    };
+    let a = plane.node(Vec2::new(tau, xa), Some(pg.v0 + shift));
+    let b = plane.node(Vec2::new(tau, xb), Some(pg.v1 + shift));
+    plane.link(a, b, vec![Vec2::new(tau, xa), Vec2::new(tau, xb)], Along::Piece(pid + pshift, true));
+    Ok(true)
+}
+
+/// The plane of (tau, place along the curve) of face `f`'s grazing curve `map`, its range, and whether it has any link.
+fn build_plane(ctx: &Ctx, map: &CharMap, f: usize, poles: &[(f64, usize, usize)]) -> Result<(Plane, (f64, f64), bool)> {
     let (n0, np0) = (ctx.cut0.pool.len(), ctx.cut0.pieces.len());
     let range = map.range();
     let mut plane = Plane::new(Vec2::new(ctx.span.1 - ctx.span.0, range.1 - range.0));
     let mut any = false;
     for (tau, first) in [(ctx.span.0, true), (ctx.span.1, false)] {
         let (cut, shift, pshift) = if first { (&ctx.cut0, 0, 0) } else { (&ctx.cut1, n0, np0) };
-        for &pid in cut.curves.get(f).map_or(&[][..], Vec::as_slice) {
-            let pg = cut.pieces.get(pid).ok_or_else(|| missing("piece"))?;
-            let curve = pg.curve.as_ref().ok_or_else(|| Error::Numerical("a grazing curve with no curve".into()))?;
-            let mid = curve.eval(0.5 * (pg.range.0 + pg.range.1));
-            if !map.holds(tau, face.surface.project(mid)) {
-                continue;
+        let curves: &[usize] = cut.curves.get(f).map_or(&[][..], Vec::as_slice);
+        for &pid in curves {
+            if cut_link(ctx, map, f, &mut plane, (tau, cut, shift, pshift), pid, false)? {
+                any = true;
             }
-            // Each end read on the side of a seam its piece reaches it from.
-            let near = |t: f64| curve.eval(pg.range.0 + (pg.range.1 - pg.range.0) * t);
-            let hint_a = coord_of(ctx, map, f, tau, near(0.05), None); // tol: a share of the piece, near its start
-            let hint_b = coord_of(ctx, map, f, tau, near(0.95), None);
-            let (Some(&pa), Some(&pb)) = (cut.pool.get(pg.v0), cut.pool.get(pg.v1)) else {
-                return Err(missing("vertex"));
-            };
-            let (Some(xa), Some(xb)) = (coord_of(ctx, map, f, tau, pa, hint_a), coord_of(ctx, map, f, tau, pb, hint_b)) else {
-                return Err(Error::Numerical("a face's grazing curve where the span starts or ends has no place".into()));
-            };
-            let a = plane.node(Vec2::new(tau, xa), Some(pg.v0 + shift));
-            let b = plane.node(Vec2::new(tau, xb), Some(pg.v1 + shift));
-            plane.link(a, b, vec![Vec2::new(tau, xa), Vec2::new(tau, xb)], Along::Piece(pid + pshift, true));
-            any = true;
+        }
+        // A grazing curve that lies along an edge of the face where the span starts or ends (a sphere's meridian on its seam) is that
+        // edge's own piece, not a cut of the face: it closes the sheet's region all the same.
+        for edge in ctx.edges.iter().filter(|e| e.sides.iter().any(|s| s.1 == f)) {
+            for &pid in cut.edges.get(&edge.id).map_or(&[][..], Vec::as_slice) {
+                if !curves.contains(&pid) && cut_link(ctx, map, f, &mut plane, (tau, cut, shift, pshift), pid, true)? {
+                    any = true;
+                }
+            }
         }
     }
     // Where a curve runs by `v` it ends at the poles: the sheet is bounded there by each pole's path.
@@ -154,6 +202,13 @@ fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usiz
             any = true;
         }
     }
+    Ok((plane, range, any))
+}
+
+/// The faces the grazing curve of face `f` sweeps.
+fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usize, usize)]) -> Result<Vec<Side>> {
+    let face = ctx.faces.get(f).ok_or_else(|| missing("face"))?;
+    let (plane, range, any) = build_plane(ctx, map, f, poles)?;
     if !any {
         return Ok(Vec::new());
     }
@@ -187,7 +242,20 @@ fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usiz
             continue;
         };
         let p = face.surface.eval(uv.x, uv.y);
-        if !matches!(face.dom.locate(p), Where::Inside(_)) {
+        // On the face: inside its domain, or on the seam of a periodic surface (a sphere's meridian at its start, where the curve lies on the
+        // seam edge: the domain calls the seam a boundary, but the face is there).
+        let on_seam = || {
+            face.surface.u_period().is_some_and(|per| {
+                let u = uv.x.rem_euclid(per);
+                u <= 1e-6 * per || per - u <= 1e-6 * per // tol: relative, on the seam
+            })
+        };
+        let there = match face.dom.locate(p) {
+            Where::Inside(_) => true,
+            Where::Boundary => on_seam(),
+            Where::Outside => false,
+        };
+        if !there {
             continue;
         }
         // The face reaches back from the grazing curve against the velocity. Where that is the
@@ -210,4 +278,41 @@ fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usiz
         made.push(Side { face: out, owner: f, whole: true, folds });
     }
     Ok(made)
+}
+
+/// What the grazing curves of the sphere faces make (test probe): per curve, the links, the regions, and for each region its inside point,
+/// the curve's point there and where the face locates it; and for each end the seam distances.
+#[cfg(test)]
+pub(crate) fn probe(ctx: &mut Ctx) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for f in 0..ctx.faces.len() {
+        if !ctx.faces.get(f).is_some_and(|x| matches!(x.surface, yack_geom::Surface::Sphere(_))) {
+            continue;
+        }
+        let poles = pole_paths(ctx, f)?;
+        out.push(format!("poles {poles:?}"));
+        for map in CharMap::of(ctx, f)? {
+            let (plane, range, any) = build_plane(ctx, &map, f, &poles)?;
+            let reach = 1e-3 * (ctx.span.1 - ctx.span.0).min(range.1 - range.0);
+            let regions = plane.regions(reach)?;
+            let mut line = format!("map across {} any {any} nodes {} links {} regions {}", map.is_across(), plane.nodes.len(), plane.links.len(), regions.len());
+            for region in &regions {
+                let at = plane.inside(region, reach);
+                let uv = at.and_then(|a| map.uv(a.x, a.y));
+                let place = uv.map(|q| ctx.faces.get(f).map(|x| format!("{:?}", x.dom.locate(x.surface.eval(q.x, q.y)))).unwrap_or_default());
+                line.push_str(&format!(" | at {at:?} uv {uv:?} {place:?}"));
+            }
+            out.push(line);
+            for (tau, first) in [(ctx.span.0, true), (ctx.span.1, false)] {
+                let cut = if first { &ctx.cut0 } else { &ctx.cut1 };
+                for edge in ctx.edges.iter().filter(|e| e.sides.iter().any(|s| s.1 == f)) {
+                    for &pid in cut.edges.get(&edge.id).map_or(&[][..], Vec::as_slice) {
+                        let d = cut.pieces.get(pid).and_then(|pg| seam_distance(ctx, &map, f, tau, pg));
+                        out.push(format!("  seam piece {pid} at tau {tau}: distance {d:?}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }

@@ -280,6 +280,35 @@ mod tests {
         math::{Frame, Transform},
     };
 
+    // A torus of minor radius 2 about the z axis (major 6) and its bottom circle, v = −π/2, used
+    // both ways as a face's edge (the five-axis-dome's torus face 17): each end's parameter-plane
+    // point, projected forward and back with hints continued from inside the edge as a coedge's
+    // walk takes them, evaluates to the edge's point at that end. The surface point moves
+    // first-order with v there, so a v off by 2e-5 would show as 4e-5 mm.
+    #[test]
+    fn a_torus_bottom_circle_projects_onto_itself_used_either_way() {
+        use crate::geom::{Circle, Torus};
+        let f = Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::Torus(Torus { frame: f, major: 6.0, minor: 2.0 });
+        let rim = Frame::new(Vec3::new(0.0, 0.0, -2.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Curve::Circle(Circle { frame: rim, radius: 6.0 });
+        let (a, b) = (0.3, 2.9);
+        for (t0, t1) in [(a, b), (b, a)] {
+            // The walk from t0 to t1 in 16 steps, each hint the last point.
+            let mut hint = s.project(c.eval(t0));
+            for k in 0..=16 {
+                let t = t0 + (t1 - t0) * f64::from(k) / 16.0;
+                let toward = if k == 16 { t0 } else { t1 };
+                let uv = project_on(&s, &c, t, toward, hint);
+                let gap = s.eval(uv.x, uv.y).dist(c.eval(t));
+                assert!(gap <= 1e-9, "{t0} to {t1}, step {k}: uv {uv:?} is {gap:e} off the edge");
+                hint = uv;
+                let back = follow(&s, &c, (t0, t), s.project(c.eval(t0)));
+                assert!(s.eval(back.x, back.y).dist(c.eval(t)) <= 1e-9, "follow {t0} to {t}: {back:?}");
+            }
+        }
+    }
+
     // A direction turning once round on [-π, π] and one a hair past its end, as rounding leaves a
     // pole's line along a spline's seam: the end is the answer, not the flat peak's 1e-8 guess.
     #[test]

@@ -141,32 +141,53 @@ fn through(mut lines: Vec<f64>, sites: impl Iterator<Item = f64>) -> Vec<f64> {
     lines
 }
 
+/// Most sites [`refine`] grades a line of sites to before it stops: four times the largest line
+/// the fit below ever keeps (4097), so it ends only a grading that would not end, and the fit's own
+/// caps then refuse the surface.
+const MOST_SITES: usize = 1 << 14; // tol: a work budget, not a distance: 4 × the fit's largest line
+
+/// An interval narrower than this part of the whole line is a point to the grading: no neighbour
+/// is "twice as long" as it, so a site met twice (or a halving down at the floats' spacing) cannot
+/// keep the grading going.
+const POINT_PART: f64 = 1e-12; // tol: relative, many orders under SHEET_FIT, above the floats' spacing
+
 /// `sites` with each interval whose middle strays more than [`SHEET_FIT`] halved, and then each
-/// interval more than twice as long as a neighbour halved, so the spacing changes gradually.
+/// interval more than twice as long as a neighbour halved, so the spacing changes gradually. A site
+/// met twice is kept once, an interval whose middle is one of its ends is not halved, and the
+/// grading stops at [`MOST_SITES`] (Rust's reading of the upstream loop, which had no such bound).
 fn refine(sites: &[f64], bad: &[f64]) -> Vec<f64> {
+    let split = |s0: f64, s1: f64| {
+        let m = 0.5 * (s0 + s1);
+        (m > s0 && m < s1).then_some(m)
+    };
     let mut out: Vec<f64> = sites.first().copied().into_iter().collect();
     for (&b, w) in bad.iter().zip(sites.windows(2)) {
         let &[s0, s1] = w else { continue };
-        if b > SHEET_FIT {
-            out.push(0.5 * (s0 + s1));
+        if b > SHEET_FIT
+            && let Some(m) = split(s0, s1)
+        {
+            out.push(m);
         }
         out.push(s1);
     }
-    loop {
+    out.dedup();
+    let point = POINT_PART * (at(&out, out.len().saturating_sub(1)) - at(&out, 0)).abs();
+    while out.len() <= MOST_SITES {
         let w: Vec<f64> = out.windows(2).map(|p| at(p, 1) - at(p, 0)).collect();
+        let longer = |i: usize, j: usize| at(&w, j) > point && at(&w, i) > 2.0 * at(&w, j);
         let long: Vec<usize> = (0..w.len())
-            .filter(|&i| {
-                (i > 0 && at(&w, i) > 2.0 * at(&w, i - 1)) || (i + 1 < w.len() && at(&w, i) > 2.0 * at(&w, i + 1))
-            })
+            .filter(|&i| split(at(&out, i), at(&out, i + 1)).is_some() && ((i > 0 && longer(i, i - 1)) || (i + 1 < w.len() && longer(i, i + 1))))
             .collect();
         if long.is_empty() {
             return out;
         }
         for &i in long.iter().rev() {
-            let m = 0.5 * (at(&out, i) + at(&out, i + 1));
-            out.insert(i + 1, m);
+            if let Some(m) = split(at(&out, i), at(&out, i + 1)) {
+                out.insert(i + 1, m);
+            }
         }
     }
+    out
 }
 
 /// How far the tangent of `c` over `[a, b]`, seen along `dir`, turns in all.
@@ -370,6 +391,63 @@ pub(crate) fn fit_curve(point: &dyn Fn(f64) -> Point3, range: (f64, f64)) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two inputs on which the upstream grading never ended: a site met twice (an interval of no
+    /// width, which every neighbour is more than twice as long as), and a straying interval one
+    /// float wide, whose middle is its end. Both now return, strictly increasing and within the
+    /// budget; then the fit's own caps decide. The budget cannot change a surface the fit builds
+    /// today: the fit checks each refined line against its caps (4097 and 1025 sites) and refuses
+    /// past them, so every line of a fitted surface was at most 4097 long when it came back from
+    /// here, a quarter of [`MOST_SITES`].
+    #[test]
+    fn grading_ends_on_a_site_met_twice_and_an_interval_one_float_wide() {
+        let twice = refine(&[0.0, 0.0, 1.0], &[0.0, 0.0]);
+        let one_float = refine(&[1.0, 1.0 + f64::EPSILON, 2.0], &[1.0, 0.0]);
+        for out in [twice, one_float] {
+            assert!(out.len() <= MOST_SITES + 1, "{}", out.len());
+            assert!(out.windows(2).all(|w| matches!(w, [a, b] if a < b)), "{out:?}");
+        }
+    }
+
+    /// The grading as it was (upstream's loop, unbounded), kept here only to check that an input
+    /// with no site met twice is graded to exactly the same sites.
+    fn refine_unbounded(sites: &[f64], bad: &[f64]) -> Vec<f64> {
+        let mut out: Vec<f64> = sites.first().copied().into_iter().collect();
+        for (&b, w) in bad.iter().zip(sites.windows(2)) {
+            let &[s0, s1] = w else { continue };
+            if b > SHEET_FIT {
+                out.push(0.5 * (s0 + s1));
+            }
+            out.push(s1);
+        }
+        loop {
+            let w: Vec<f64> = out.windows(2).map(|p| at(p, 1) - at(p, 0)).collect();
+            let long: Vec<usize> = (0..w.len())
+                .filter(|&i| (i > 0 && at(&w, i) > 2.0 * at(&w, i - 1)) || (i + 1 < w.len() && at(&w, i) > 2.0 * at(&w, i + 1)))
+                .collect();
+            if long.is_empty() {
+                return out;
+            }
+            for &i in long.iter().rev() {
+                let m = 0.5 * (at(&out, i) + at(&out, i + 1));
+                out.insert(i + 1, m);
+            }
+        }
+    }
+
+    /// On ordinary lines (even, and graded, with some intervals straying) the bounded grading gives
+    /// the same sites, bit for bit, as the loop it replaces.
+    #[test]
+    fn grading_an_ordinary_line_is_unchanged() {
+        let even: Vec<f64> = (0..=16).map(|i| f64::from(i) / 16.0).collect();
+        let graded = vec![0.0, 0.001, 0.003, 0.01, 0.05, 0.2, 0.5, 1.0];
+        for sites in [even, graded] {
+            for pick in [0usize, 1, 3] {
+                let bad: Vec<f64> = (0..sites.len() - 1).map(|i| if i % 4 == pick { 1.0 } else { 0.0 }).collect();
+                assert_eq!(refine(&sites, &bad), refine_unbounded(&sites, &bad), "{sites:?} {pick}");
+            }
+        }
+    }
 
     // A sheet that rises by 1 across a band a hundredth wide, `z = tanh((y − ½) / 0.01)`, needs
     // grid lines a few thousandths apart in the band and few elsewhere: the grid is refined only

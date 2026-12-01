@@ -630,8 +630,10 @@ fn gap_fill(s: &Brep, faces: &[FaceId]) -> Result<Gap> {
     if known && bump && !front.is_empty() {
         // A neighbour that touches a deleted face tangentially reads as "in front" of a point a hair off that face whichever
         // side the gap lies (a round beside undeleted rounds: one corner torus of a rimmed box read as a bump to cut back and
-        // lost 3.2 of volume). A bump made only of such neighbours is no evidence: refused, not guessed.
-        if front.iter().all(|&g| tangent_to_deleted(s, faces, g)) {
+        // lost 3.2 of volume). A bump made only of such neighbours is no evidence: refused, not guessed. Except where every
+        // deleted face is a concave round (a fillet in an inside corner, `concave_round`): the point off it lies in the
+        // corner's air, in front of exactly the faces it fills between, so the bump is real and cutting back removes it.
+        if front.iter().all(|&g| tangent_to_deleted(s, faces, g)) && !faces.iter().all(|&f| concave_round(s, f)) {
             return Err(Error::Unsupported("a gap whose only neighbours in front are tangent to the deleted faces".into()));
         }
         let mut cut = fill;
@@ -665,6 +667,13 @@ fn gap_fill(s: &Brep, faces: &[FaceId]) -> Result<Gap> {
         fill = boolean::intersection(&fill, &inside)?;
     }
     Ok(Gap::Fill(fill))
+}
+
+/// Whether `f` is a concave round: a cylinder, torus or sphere face with the part's material outside its surface
+/// ([`enclosed::hollow`]: the face's orientation against the surface's own outward normal, a flag, no tolerance), as a
+/// fillet in an inside corner is. A convex round (a rounded outside edge or corner) has the material inside it.
+fn concave_round(s: &Brep, f: FaceId) -> bool {
+    matches!(s.face(f).surface, Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_)) && enclosed::hollow(s, f)
 }
 
 /// Whether face `g` meets any of the deleted `faces` along an edge with one normal (tangent), at the edge's middle.

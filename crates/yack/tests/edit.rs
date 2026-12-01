@@ -348,3 +348,76 @@ fn an_outward_shell_keeps_the_blocks_face_names_on_the_inside() {
     // the rim, where the open top was, keeps the top's name
     assert_eq!(s.faces_by("block", Role::End).len(), 1, "built by {by}, faces {roles:?}");
 }
+
+/// The four deleted inside and root rounds of brep-bench (edit/*-deleted): each a concave round whose only neighbours in
+/// front are tangent to it, cut back by springrep's delete_faces (the -172 guard's concave exception), to the case's exact
+/// volume and area, every face with a History origin.
+#[cfg(feature = "bakeoff")]
+#[test]
+fn deleted_concave_rounds_are_cut_back_by_springrep_to_the_exact_solid() {
+    use yack::bakeoff::{Engine, built_by, force, force_op};
+    let kind_is = |s: &Solid, torus: bool| {
+        s.faces_where(|f| if torus { matches!(f.kind(), SurfaceKind::Torus) } else { matches!(f.kind(), SurfaceKind::Cylinder { .. }) }).unwrap()
+    };
+    let ball_on_plate = {
+        let plate = cylinder(&Frame::at([0.0, 0.0, -2.0]), 8.0, 2.0).unwrap().union(&sphere(&Frame::at([0.0, 0.0, 1.0]), 3.0).unwrap()).unwrap();
+        plate.fillet(&[plate.edge_at([0.0, 8f64.sqrt(), 0.0]).unwrap()], 1.0).unwrap()
+    };
+    let blind_bore = {
+        let bored = block(&Frame::at([-10.0, -10.0, 0.0]), [20.0, 20.0, 10.0]).unwrap();
+        let bored = bored.difference(&cylinder(&Frame::at([0.0, 0.0, 4.0]), 4.0, 7.0).unwrap()).unwrap();
+        bored.fillet(&[bored.edge_at([0.0, 4.0, 4.0]).unwrap()], 1.0).unwrap()
+    };
+    let boss = {
+        let part = cylinder(&Frame::at([0.0, 0.0, -4.0]), 8.0, 4.0).unwrap().union(&cylinder(&Frame::WORLD, 3.0, 8.0).unwrap()).unwrap();
+        part.fillet(&[part.edge_at([0.0, 3.0, 0.0]).unwrap()], 1.0).unwrap()
+    };
+    let l_block = {
+        let l = Profile::polygon(&[[0.0, 0.0], [20.0, 0.0], [20.0, 5.0], [5.0, 5.0], [5.0, 15.0], [0.0, 15.0]]).unwrap();
+        let b = extrude(&Frame::WORLD, &l, 8.0).unwrap();
+        b.fillet(&[b.edge_at([5.0, 5.0, 4.0]).unwrap()], 2.0).unwrap()
+    };
+    // (name, rounded solid, its rounds, exact V, exact A), the case files' closed forms
+    let cases = [
+        ("ball-on-plate-root-round", kind_is(&ball_on_plate, true), ball_on_plate, 464.0 * PI / 3.0, 176.0 * PI),
+        ("blind-bore-floor-round", kind_is(&blind_bore, true), blind_bore, 4000.0 - 96.0 * PI, 1600.0 + 48.0 * PI),
+        ("boss-root-round", kind_is(&boss, true), boss, 328.0 * PI, 240.0 * PI),
+        ("l-block-inside-round", kind_is(&l_block, false), l_block, 1200.0, 860.0),
+    ];
+    for (name, rounds, rounded, v, a) in cases {
+        force_op("delete_faces", Engine::Springrep);
+        let made = rounded.delete_faces(&rounds);
+        force(Engine::Both);
+        let s = made.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(built_by(&s), "springrep", "{name}");
+        assert!(s.check().is_empty(), "{name}: {:?}", s.check());
+        close(s.volume(), v);
+        close(s.area(), a);
+        assert!((s.volume() - v).abs() <= 1e-9 * v, "{name}: V {} against {v}", s.volume());
+        assert!((s.area() - a).abs() <= 1e-9 * a, "{name}: A {} against {a}", s.area());
+        let h = s.history();
+        let unnamed: Vec<_> = s.faces().into_iter().filter(|&f| h.origins(f).is_empty()).collect();
+        assert!(unnamed.is_empty(), "{name}: faces without an origin {unnamed:?}");
+    }
+}
+
+/// A convex round with only tangent rounds in front still refuses on springrep's delete_faces: one corner torus of a block
+/// whose vertical edges are rounded 3 and whose top outline is rounded 1 (the guard's own case: answering it lost 3.2 of
+/// volume where the delete must add material).
+#[cfg(feature = "bakeoff")]
+#[test]
+fn a_convex_corner_round_with_tangent_neighbours_still_refuses_on_springrep() {
+    use yack::bakeoff::{Engine, force, force_op};
+    let b = block(&Frame::WORLD, [20.0, 12.0, 8.0]).unwrap();
+    let sides: Vec<EdgeId> = [[0.0, 0.0], [20.0, 0.0], [20.0, 12.0], [0.0, 12.0]].iter().map(|&[x, y]| b.edge_at([x, y, 4.0]).unwrap()).collect();
+    let b = b.fillet(&sides, 3.0).unwrap();
+    let top = b.face_at([10.0, 6.0, 8.0]).unwrap();
+    let rim = b.edges_of(top).unwrap();
+    let rimmed = b.fillet(&rim, 1.0).unwrap();
+    let corner = *rimmed.faces_where(|f| matches!(f.kind(), SurfaceKind::Torus)).unwrap().first().unwrap();
+    force_op("delete_faces", Engine::Springrep);
+    let made = rimmed.delete_faces(&[corner]);
+    force(Engine::Both);
+    let e = made.map(|s| s.volume()).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported, "{e:?}");
+}

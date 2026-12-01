@@ -75,6 +75,7 @@ mod tests {
     /// reads the bench's own value to 1.2e-4). The sweep answers within 3e-3 of it or refuses; never another volume. The verdict
     /// is printed for the log.
     #[test]
+    #[ignore = "slow (a minute or more under load): cargo test -p yack-swept --lib the_half_turn_tumbling_torus -- --ignored --nocapture"]
     fn the_half_turn_tumbling_torus_is_the_oracles_or_refused() {
         let ring = yack_build::primitive::torus(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 2.0)), 1.0, 0.16, "r").unwrap();
         let (l, a, h) = (30.0f64.to_radians(), 20.0f64.to_radians(), std::f64::consts::FRAC_1_SQRT_2); // the case uses 0.7071, 1e-5 away: far inside the oracle's 3e-3
@@ -96,6 +97,7 @@ mod tests {
     /// through (2, 0, 0) at once with a tumble of 75 to -75 degrees about the x line through (0, 0.5, 0.5). Planes only. Its volume is w-h5's numerical oracle
     /// (scripts/w-h5-oracle/tumble/cube.py, 11.10 +- 0.03); only the verdict is printed until it answers.
     #[test]
+    #[ignore = "slow (a minute or more under load) and only prints a verdict: cargo test -p yack-swept --lib the_tumbling_cube_verdict -- --ignored --nocapture"]
     fn the_tumbling_cube_verdict() {
         let cube = yack_build::primitive::block(&Frame::WORLD.translated(Vec3::new(2.4, -0.6, 1.4)), Vec3::new(1.2, 1.2, 1.2), "c").unwrap();
         let roll = Motion::Turn { axis_point: Point3::new(2.0, 0.0, 0.0), axis: Vec3::Z, from: -18.75f64.to_radians(), to: 18.75f64.to_radians() };

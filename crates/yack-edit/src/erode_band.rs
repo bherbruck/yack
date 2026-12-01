@@ -281,6 +281,38 @@ mod tests {
         assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
     }
 
+    #[test]
+    fn drilled_plates_grown_by_their_holes_radius_match_the_closed_form() {
+        // Seeded draws of the drilled plate grown by its hole's radius: a plate a × b × c with a hole
+        // of radius ρ along z anywhere at least ρ + 0.5 inside its sides, grown by d = ρ. The growth
+        // is the whole plate's (Steiner for a box) with the hole filled and each end's disc of
+        // radius ρ dimpled: −2π d³(5/6 − π/4) of volume and 2πd²(π/2 − 1) − πd² of area per end
+        // (as in the bench case's test above; they do not depend on the plate or the place).
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut draw = |lo: f64, hi: f64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            lo + (hi - lo) * ((state >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        for _ in 0..6 {
+            let d = draw(0.8, 3.0);
+            let (a, b, c) = (draw(2.0 * d + 2.0, 30.0), draw(2.0 * d + 2.0, 30.0), draw(1.0, 8.0));
+            let (x, y) = (draw(d + 0.5, a - d - 0.5), draw(d + 0.5, b - d - 0.5));
+            let plate = yack_build::primitive::block(&Frame::WORLD, Vec3::new(a, b, c), "p").unwrap();
+            let drill = yack_build::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(x, y, -1.0)), d, c + 2.0, "h").unwrap();
+            let drilled = boolean::difference(&plate, &drill).unwrap();
+            let grown = crate::glue::offset(&drilled, d).unwrap();
+            let v0 = a * b * c + 2.0 * (a * b + b * c + c * a) * d + PI * (a + b + c) * d * d + 4.0 / 3.0 * PI * d.powi(3);
+            let a0 = 2.0 * (a * b + b * c + c * a) + 2.0 * PI * (a + b + c) * d + 4.0 * PI * d * d;
+            let v = v0 - 2.0 * 2.0 * PI * d.powi(3) * (5.0 / 6.0 - PI / 4.0);
+            let area = a0 - 2.0 * PI * d * d + 2.0 * 2.0 * PI * d * d * (PI / 2.0 - 1.0);
+            let (gv, ga) = (crate::measure::volume(&grown), crate::measure::area(&grown));
+            assert!((gv - v).abs() < 1e-9 * v, "{a} {b} {c} {x} {y} {d}: {gv} against {v}");
+            assert!((ga - area).abs() < 1e-9 * area, "{a} {b} {c} {x} {y} {d}: {ga} against {area}");
+            assert!(crate::check::check(&grown).is_empty());
+            assert!(grown.face_ids().all(|f| !grown.face(f).names.is_empty()));
+        }
+    }
+
     fn measure_z(s: &Brep, f: FaceId) -> f64 {
         crate::measure::face_bbox(s, f).min.z
     }

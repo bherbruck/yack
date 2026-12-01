@@ -115,17 +115,39 @@ fn nearest_faces_edge_parameters_and_closest_with_insides() {
     assert!((p.x - e.ends()[0].x).abs() < 1e-12 && t1 > t0);
 }
 
+/// brep-bench swept/ball-along-spline-groove's plate and path: the ball carried along the spline with its frame fixed
+/// (yack-swept's rung first since -321), the plate less its sweep, against the exact groove: half a tube of radius 3
+/// along the path plus two quarter balls, V = 42·32·8 − (9πL/2 + 18π), A by the same parts (w-h1's oracle, L by
+/// Gauss-Legendre to 1e-15): V 10173.828705390908, A 4026.639233136285.
 #[test]
-fn a_ball_grooves_a_plate_along_a_spline_through_cadrs() {
+fn a_ball_grooves_a_plate_along_a_spline_to_the_exact_groove() {
+    let (v, a) = (10173.828705390908, 4026.639233136285);
     let plate = block(&Frame::at([-6.0, -6.0, -8.0]), [42.0, 32.0, 8.0]).unwrap();
-    let path = Spline3::bezier(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 20.0, 0.0], [30.0, 20.0, 0.0]]).unwrap();
-    let tool = sphere(&Frame::WORLD, 3.0).unwrap().swept(&Motion::along(path, FrameLaw::Fixed)).unwrap();
+    let path = || Spline3::bezier(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 20.0, 0.0], [30.0, 20.0, 0.0]]).unwrap();
+    let tool = sphere(&Frame::WORLD, 3.0).unwrap().swept(&Motion::along(path(), FrameLaw::Fixed)).unwrap();
     #[cfg(feature = "bakeoff")]
-    assert_eq!(yack::bakeoff::built_by(&tool), "cadrs");
+    assert_eq!(yack::bakeoff::built_by(&tool), "native");
     assert!(tool.check().is_empty());
     let cut = plate.difference(&tool).unwrap();
     assert!(cut.check().is_empty());
-    assert!(cut.volume() < 42.0 * 32.0 * 8.0);
+    assert!((cut.volume() - v).abs() <= 1e-9 * v, "V {} against {v}", cut.volume());
+    assert!((cut.area() - a).abs() <= 1e-9 * a, "A {} against {a}", cut.area());
+    let h = cut.history();
+    let unnamed: Vec<_> = cut.faces().into_iter().filter(|&f| h.origins(f).is_empty()).collect();
+    assert!(unnamed.is_empty(), "faces without an origin: {unnamed:?}");
+    // cadrs's rung, forced, still builds the groove (within its own 1e-7 of the exact one)
+    #[cfg(feature = "bakeoff")]
+    {
+        use yack::bakeoff::{Engine, built_by, force, force_op};
+        force_op("swept", Engine::Cadrs);
+        let made = sphere(&Frame::WORLD, 3.0).unwrap().swept(&Motion::along(path(), FrameLaw::Fixed));
+        force(Engine::Both);
+        let tool = made.unwrap();
+        assert_eq!(built_by(&tool), "cadrs");
+        let cut = plate.difference(&tool).unwrap();
+        assert!(cut.check().is_empty());
+        assert!((cut.volume() - v).abs() <= 1e-7 * v, "cadrs V {} against {v}", cut.volume());
+    }
 }
 
 #[test]

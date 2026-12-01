@@ -714,7 +714,6 @@ mod tests {
     /// ball, 4 pi / 3: 3 pi + 4 pi / 3. The sphere's grazing curves here are its meridians (the centre's velocity is square
     /// to the sphere's axis), the `Across` kind of the char map.
     #[test]
-    #[ignore = "SA3 in progress: un-ignored once the pole paths close the sphere sheets"]
     fn a_ball_turned_beside_a_line_sweeps_a_torus_sector_and_a_ball() {
         let ball = primitive::sphere(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 0.0)), 1.0, "s").unwrap();
         let motion = Motion::Turn { origin: Vec3::ZERO, axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
@@ -817,6 +816,9 @@ mod tests {
         for (k, sd) in ctx.sides.iter().enumerate() {
             let loops: Vec<Vec<usize>> = sd.face.loops.iter().map(|l| l.iter().map(|t| t.piece).collect()).collect();
             eprintln!("PROBE side {k}: owner {} whole {} folds {} loops (pieces) {loops:?}", sd.owner, sd.whole, sd.folds);
+        }
+        for line in faces::probe(&mut ctx).unwrap() {
+            eprintln!("PROBE sphere {line}");
         }
         match ctx.assemble(None) {
             Ok(b) => eprintln!("PROBE whole answered: {}", yack_measure::volume(&b)),

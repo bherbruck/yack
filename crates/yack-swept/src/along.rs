@@ -2,8 +2,11 @@
 //! A solid carried along a path, its frame following a law. A rotation-minimising frame on a path
 //! that lies in one plane keeps that plane's normal and turns about it with the tangent: it is the
 //! envelope's frame with `up` the plane's normal, x on the tangent, exactly. The envelope's sweep of
-//! a motion whose velocity on the body changes as it runs builds that. Every other law and path
-//! declines.
+//! a motion whose velocity on the body changes as it runs builds that. A frame that keeps its
+//! orientation turns nothing: where the body is the same turned any way about the line through the
+//! path's start along that normal (a ball, or a body of revolution about it), the up-law frame,
+//! which only turns about that line, carries it through the same points. Every other law, body and
+//! path declines.
 
 use yack_base::kernel::{Error, Result};
 use yack_geom::Curve;
@@ -22,13 +25,96 @@ pub(crate) fn swept(body: &Brep, path: &Curve, range: (f64, f64), law: Law, feat
             Error::Unsupported("a rotation-minimising frame along a path that does not lie in one plane".into())
         })?,
         Law::Fixed => {
-            return Err(Error::Unsupported("a frame that keeps its orientation along a path".into()));
+            let n = plane_normal(path).ok_or_else(|| Error::Unsupported("a fixed frame along a path that does not lie in one plane".into()))?;
+            if !round_about(body, path.eval(range.0), n) {
+                return Err(Error::Unsupported("a fixed frame along a path, carrying a body not round about the path's normal".into()));
+            }
+            n
         }
     };
+    // Where the path bends tighter than the body reaches from it, the sweep's inner side cusps and
+    // folds over itself: no oracle stands behind that here, so it declines (a looping path with a
+    // tool wider than its tightest bend).
+    let o = path.eval(range.0);
+    if tightest_bend(path, range) <= reach(body, o, up) {
+        return Err(Error::Unsupported("along a path that bends tighter than the body reaches from it".into()));
+    }
     let m = motion::Motion::Along { path: path.clone(), range, up };
     // A path the envelope's frame cannot ride is a decline here, so the next rung still has its turn.
     m.validate().map_err(|e| Error::Unsupported(format!("along a path: {e}")))?;
     moving::sweep(body, &m, feature)
+}
+
+/// How many places inside each smooth piece of the path [`tightest_bend`] samples.
+const BEND_SAMPLES: usize = 64;
+
+/// The least radius of curvature of `path` over `range`: on each smooth piece (between the
+/// spline's breakpoints, where curvature may jump), its ends and [`BEND_SAMPLES`] places between,
+/// then a golden-section search about the least of them, so a peak of curvature narrower than the
+/// samples' spacing inside one piece is found as well as one at a joint.
+fn tightest_bend(path: &Curve, range: (f64, f64)) -> f64 {
+    let radius = |t: f64| {
+        let (_, d1, d2) = path.d2(t);
+        let bend = d1.cross(d2).norm();
+        if bend <= f64::MIN_POSITIVE { f64::INFINITY } else { d1.norm().powi(3) / bend }
+    };
+    let mut ends = vec![range.0];
+    ends.extend(path.breakpoints(range.0, range.1));
+    ends.push(range.1);
+    let mut least = f64::INFINITY;
+    for w in ends.windows(2) {
+        let &[a, b] = w else { continue };
+        let step = (b - a) / BEND_SAMPLES as f64;
+        let at = |k: usize| a + step * k as f64;
+        let (k, r) = (0..=BEND_SAMPLES).map(|k| (k, radius(at(k)))).fold((0, f64::INFINITY), |m, x| if x.1 < m.1 { x } else { m });
+        // Golden-section search over the samples either side of the least one.
+        let (mut lo, mut hi) = (at(k.saturating_sub(1)), at((k + 1).min(BEND_SAMPLES)));
+        let g = 0.5 * (5f64.sqrt() - 1.0);
+        for _ in 0..60 {
+            let (m1, m2) = (hi - g * (hi - lo), lo + g * (hi - lo));
+            if radius(m1) < radius(m2) { hi = m2 } else { lo = m1 }
+        }
+        least = least.min(r).min(radius(0.5 * (lo + hi)));
+    }
+    least
+}
+
+/// How far `body` reaches from the line through `o` along `n`, at most: its box's farthest corner.
+fn reach(body: &Brep, o: Point3, n: Vec3) -> f64 {
+    let b = yack_topo::bbox::bbox(body);
+    let (lo, hi) = (b.min, b.max);
+    (0..8)
+        .map(|i| {
+            let c = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            (c - o).cross(n).norm()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Whether `body` is the same turned any way about the line through `o` along `n`: every face's
+/// surface turned about it (a plane square to it; a cylinder, cone or torus on it; a ball centred on
+/// it) and every edge but a seam a circle about it.
+fn round_about(body: &Brep, o: Point3, n: Vec3) -> bool {
+    use yack_geom::Surface;
+    let on = |p: Point3| (p - o).cross(n).norm() <= tol::LINEAR;
+    let along = |z: Vec3| z.cross(n).norm() <= tol::TANGENT;
+    let faces = body.face_ids().all(|f| match &body.face(f).surface {
+        Surface::Plane(p) => along(p.frame.z),
+        Surface::Sphere(b) => on(b.frame.origin),
+        Surface::Cylinder(c) => along(c.frame.z) && on(c.frame.origin),
+        Surface::Cone(c) => along(c.frame.z) && on(c.frame.origin),
+        Surface::Torus(t) => along(t.frame.z) && on(t.frame.origin),
+        _ => false,
+    });
+    let edges = body.edge_ids().all(|e| {
+        let seam = matches!(body.edge_uses(e), [a, b] if body.coedge_face(*a) == body.coedge_face(*b));
+        seam || match &body.edge(e).curve {
+            Some(Curve::Circle(c)) => along(c.frame.z) && on(c.frame.origin),
+            None => true,
+            _ => false,
+        }
+    });
+    faces && edges
 }
 
 /// The normal of the one plane a spline path's control points lie in (so the whole path lies in
@@ -86,6 +172,54 @@ mod tests {
         let v = yack_measure::volume(&s);
         assert!((v - h * area).abs() <= 1e-7 * h * area, "{v} against {}", h * area);
         assert!(yack_check::check(&s).is_empty());
+    }
+
+    /// A ball of radius 1 carried, its frame fixed, along a Bézier in z = 0 whose least radius of
+    /// curvature (7.5) is past the ball's: a tube about the path and the ball at each end, its
+    /// volume πr²L + 4πr³/3 and area 2πrL + 4πr², L the path's length by Simpson on |B′(t)|.
+    #[test]
+    fn a_ball_carried_with_a_fixed_frame_is_its_tube_and_end_balls() {
+        let ctrl = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 20.0, 0.0), Vec3::new(30.0, 20.0, 0.0)];
+        let path = Curve::BSpline(yack_geom::BSpline::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], ctrl.clone()).unwrap());
+        let ball = yack_build::primitive::sphere(&Frame::WORLD, 1.0, "ball").unwrap();
+        let s = swept(&ball, &path, (0.0, 1.0), Law::Fixed, "s").unwrap();
+        let speed = |t: f64| {
+            let u = 1.0 - t;
+            let d = (ctrl[1] - ctrl[0]) * (3.0 * u * u) + (ctrl[2] - ctrl[1]) * (6.0 * u * t) + (ctrl[3] - ctrl[2]) * (3.0 * t * t);
+            d.norm()
+        };
+        let n = 2000;
+        let h = 1.0 / f64::from(n);
+        let length = (0..=n).map(|i| speed(h * f64::from(i)) * if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 }).sum::<f64>() * h / 3.0;
+        let pi = std::f64::consts::PI;
+        let (v, a) = (pi * length + 4.0 * pi / 3.0, 2.0 * pi * length + 4.0 * pi);
+        let (gv, ga) = (yack_measure::volume(&s), yack_measure::area(&s));
+        assert!((gv - v).abs() <= 1e-9 * v, "{gv} against {v}");
+        assert!((ga - a).abs() <= 1e-9 * a, "{ga} against {a}");
+        assert!(yack_check::check(&s).is_empty());
+    }
+
+    /// The looping bull-nose's path (least radius of curvature 1.79) carrying a drum of radius 2:
+    /// the sweep would cusp, so it declines, with either law.
+    #[test]
+    fn a_path_bending_tighter_than_the_body_reaches_declines() {
+        let ctrl = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(30.0, 20.0, 0.0), Vec3::new(-10.0, 20.0, 0.0), Vec3::new(20.0, 0.0, 0.0)];
+        let path = Curve::BSpline(yack_geom::BSpline::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], ctrl).unwrap());
+        assert!(tightest_bend(&path, (0.0, 1.0)) < 1.8);
+        let drum = yack_build::primitive::cylinder(&Frame::WORLD.translated(Vec3::new(0.0, 0.0, -1.5)), 2.0, 6.5, "mill").unwrap();
+        for law in [Law::Fixed, Law::RotationMinimising] {
+            assert!(matches!(swept(&drum, &path, (0.0, 1.0), law, "s"), Err(Error::Unsupported(m)) if m.contains("bends tighter")));
+        }
+    }
+
+    /// A quadratic spline that runs straight for 20 and then turns back on itself within 0.1, its
+    /// tightest bend (radius about 1e-3) at the joint of its last two pieces: the search, which takes
+    /// every piece's ends, finds it.
+    #[test]
+    fn a_tight_turn_at_a_joint_of_a_spline_is_found() {
+        let ctrl = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 0.0), Vec3::new(20.05, 0.05, 0.0), Vec3::new(20.0, 0.1, 0.0)];
+        let path = Curve::BSpline(yack_geom::BSpline::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.75, 1.0, 1.0, 1.0], ctrl).unwrap());
+        assert!(tightest_bend(&path, (0.0, 1.0)) < 0.1, "{}", tightest_bend(&path, (0.0, 1.0)));
     }
 
     #[test]

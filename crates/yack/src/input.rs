@@ -870,6 +870,12 @@ impl Motion {
         {
             return false;
         }
+        // a path whose frame keeps its orientation: yack-swept's rung first, whatever the body (bake-off
+        // doc/donors.md: swept/ball-along-spline-groove, native 4.7e-12 off its closed form against cadrs's
+        // 3.1e-8; a body yack-swept cannot take, or a path tighter than the body's reach, declines at once)
+        if let MotionKind::Along { law: FrameLaw::Fixed, .. } = &self.0 {
+            return false;
+        }
         self.cadrs_first()
     }
 

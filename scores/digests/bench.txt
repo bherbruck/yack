@@ -1,5 +1,5 @@
-# Solid::digest() per result (cargo xtask digest); tree 8952f5e+11f2ecbe
-# reason: M4: T-block draft roofs native (TB1), end checks on offset fallbacks (EC1), screw_tapered and sweep_helix native rungs behind cadrs and sweep_helix native first (-313/-314/-315), rational spheroid as Bézier meridian with projection clip (-294), cylinder-band split for turns (-295), -74 reverted (-81), retrace spikes bounded (-79) (snapshot 45)
+# Solid::digest() per result (cargo xtask digest); tree 95785d0+ad966201
+# reason: M4: ball groove native first (-322), delete_faces concave rounds back to springrep (-323), refine terminates (FIT1 -192), bend guard and per-piece search (SB1/SB2), sphere sheets at the seam (-197), retrace/image consistency in boundary trims (-85), decline text for the dome fillet (-201) (snapshot 46)
 boolean/box-minus-through-cylinder a383360aa7cad335c1244b4fd0f92fecf2e3d5223cb2ca561f8e01868942566e
 boolean/boxes-common 6ca20909349786779d9a0e4c4be4544baf4933abea25fa93b059c8e87d5ef91d
 boolean/boxes-cut 73fe72cd0177fde9fe6237ddcb2f3ba0e951e5218eb4576198cd4bfd058b6c68
@@ -88,15 +88,15 @@ draft/rounded-pocket-walls a26dc5da849538a338039a3e8d51aa763ed0014788417957e3ea3
 draft/t-block-sides-drafted-until-its-bar-and-stem-close 18a5a00236c23894450edc8e0aee67efe1f24ab744043e3c9f84420487366ad7
 edit/ball-flat-deleted c5e33203295abef1d872881b545857bdb4dc84cc6074605db1ffeb4ace963743
 edit/ball-on-plate-root-bevel-deleted 11157bc1e5ffef9871bfa11d986cc6e6df33f51814eccbf34e44bf8aaa34bc50
-edit/ball-on-plate-root-round-deleted 80133ff725699bc463173f37b0610a27ec616b608559c928d4223ab7d09e036c
+edit/ball-on-plate-root-round-deleted 656beb42c4ec979212b9f3ddbdf8938ade2b73be5f2f339a334af4c86087a598
 edit/blind-bore-floor-bevel-deleted 92ae1e27d27bbb2417bf47b792a9de8a1a226142925883f3d658fae5a39a69de
-edit/blind-bore-floor-round-deleted c6fc821f832f315891a2017a4967c4cc3daf836a745c289973ec80b6feb79f66
+edit/blind-bore-floor-round-deleted 9bfc0d8092c56c020c3f6ad2533be6c22c751e704b09331b30c68d03a8e26f80
 edit/block-bevel-deleted 15d3fe44cadb83b1fda94658f034782567bdd049d1b27b062a445868679ba8f1
 edit/block-edge-round-deleted d82a965c8755957955f16b57f05876246dc54a86836acfa14715f16867995cf2
 edit/block-top-moved-up 6387dd0da9dbe0f8778c334f615fcc98a2c6954f7937a74578002f335191aa5f
 edit/block-two-rounds-deleted 9b057e8f1c62de51ed503e584d0927c2f866d7d8fd2b328a033488a2813fdfdb
 edit/boss-deleted 16fdf9ff629196a1f15be80d0f5a44f525df8f47dbfaaa4be48cf98651b56fd4
-edit/boss-root-round-deleted 9a6c40b9dc75492d5b9b3793511617d1bc0568fb12e42e3857266fecbb9bf0a4
+edit/boss-root-round-deleted 4ed2732902ff6db725c097d47df28c91488230a9c861f08b4a1421353c358c5d
 edit/box-every-round-deleted 5d5486773d5dd26604e02f65f6537782a65855de5142764d5274f236f78e48f7
 edit/countersink-deleted 977dfdea2caf2c715f0047bcc6baf32e94d5bcc11b51bb24608f268b87bf05b3
 edit/cube-corner-rounds-deleted 5bac9e8f897824dba2475ec497edda31d554f8c9eea8062b04fee84c270ec66f
@@ -120,7 +120,7 @@ edit/hole-rim-round-deleted 368183f56696122e9ef6f1bdc67bea30d69c2256a4b28a14a948
 edit/hole-widened 75dbb1b690eaed0fe94f3c3da122e2285e57d2f9f0fe6fbc5a9376df1eb86770
 edit/holes-widened-until-merged dbe73224c34f8368a65f075a7099de5199c882d905d16ffdb16ed1ac0b0d6a15
 edit/hub-keyway-deleted 387ac4f687ac6cf72df19c1b6fc26bc0968f3bfa1609584d922b146e6385a193
-edit/l-block-inside-round-deleted 4943acb00eb43dab08048299459ecd0453799fbd12df1d498a17b55da5e6b0c0
+edit/l-block-inside-round-deleted 68b9c1ad8821e1c8bf46f66889bd5e73a4c52c67e88b572eea9e576ef78efa46
 edit/l-block-riser-moved b52c88513cd910595de9aa329fcabca4cfc560901b8415e03608ab4f263fbf6f
 edit/l-block-step-deleted bcc3fb75cef6dbf54c39a6c5e3f5c7d522572fc12973d637d11fee7acc6f4025
 edit/open-slot-deleted 0ef39c70b0b3ae112bec7d1bb4c603f4fbc3a76e18a608184f29d77ee7ae94ff
@@ -346,7 +346,7 @@ sweep/mitered-pipe-on-cube-edges ccd3ec28127a75aea1fb25f1efda29eeeca4e23b51260fc
 sweep/narrowing-bend ded48cc8f294eebadae5999dd65cbe033ee9edb6c87414804a9c3c80e7276fa9
 sweep/round-cornered-pipe aaae79b4cfb2b7c7e3d8aef6887153567e13efdca05b9a71cbfa060aabecf290
 sweep/twisted-duct 5f8a52f0d123f016f22d196d7f5a09f8fd6a0da8bbf75e2155dadde0629b0b7a
-swept/ball-along-spline-groove 95cc0b7546a172895f331d6664cf6e5c8208656494a2ee2ebf598ac72324741f
+swept/ball-along-spline-groove 5753a8ce6a3859a7dabe7f0cf9aa8654173e73ea2a684af1b10ef63eddd15639
 swept/ball-end-mill-screwed-across-ring-sector 597fd4610f42bf903a7896c0e34d216a6082a40e0508f6bcd363131a65df07fa
 swept/ball-on-a-leaning-stem-swung-partway 4bf5f5092491565f4a876b93b448bb8b30d03ea99b6c7f48ff08974c44b5d789
 swept/ball-screwed-round-a-tight-helix refused

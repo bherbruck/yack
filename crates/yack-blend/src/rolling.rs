@@ -711,6 +711,8 @@ impl Trim {
 }
 
 fn fit_trim(roll: &Roll, e: &End, from: f64) -> Result<Trim> {
+    // The least miss over the sample counts, for the decline's text.
+    let mut best = (f64::INFINITY, 0usize);
     for &n in &SAMPLES {
         let vs: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
         let mut samples = Vec::with_capacity(n + 1);
@@ -733,8 +735,16 @@ fn fit_trim(roll: &Roll, e: &End, from: f64) -> Result<Trim> {
         if worst <= FIT * tol::LINEAR {
             return Ok(Trim { samples, curve });
         }
+        if worst < best.0 {
+            best = (worst, n);
+        }
     }
-    unsupported("whose trim by its end face does not fit within the tolerance")
+    unsupported(&format!(
+        "whose trim by its end face does not fit within the tolerance (best miss {:.2e} mm at {} samples, tolerance {:.2e} mm)",
+        best.0,
+        best.1,
+        FIT * tol::LINEAR
+    ))
 }
 
 /// The picked edges as one chain run the way side 0's faces use them, closed or open, or `None`.
