@@ -30,7 +30,14 @@ pub(crate) fn erode(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
         return Err(Error::InvalidInput("a shrink must be positive".into()));
     }
     let band = band(s, &[], d, feature, Naming::Inner).ok_or_else(|| Error::Unsupported("a shrink by the band of a solid neither planar nor turned".into()))??;
-    boolean::difference(s, &band)
+    boolean::difference(s, &band).and_then(checked)
+}
+
+/// `b`, where the checker finds no issue in it; else a refusal listing the issues (rule 8): a
+/// fallback's result is checked as it stands, after the boolean's last merges and any renames.
+pub(crate) fn checked(b: Brep) -> Result<Brep> {
+    let issues = crate::check::check(&b);
+    if issues.is_empty() { Ok(b) } else { Err(Error::InvalidResult(issues.into_iter().map(|i| i.to_string()).collect())) }
 }
 
 /// The band within `d` of the boundary of `s`, less the slabs over `skip` (and the tubes and balls
@@ -55,7 +62,7 @@ pub(crate) fn grow(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
         return Err(Error::InvalidInput("a growth must be positive".into()));
     }
     let band = planar_band(s, &[], d, feature, Naming::Inner).ok_or_else(|| Error::Unsupported("a growth by the band of a solid that is not planar".into()))??;
-    boolean::union(s, &band)
+    boolean::union(s, &band).and_then(checked)
 }
 
 /// The band within `d` of the boundary of `s` when every face is a plane or a whole cylinder wall

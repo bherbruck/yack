@@ -25,12 +25,46 @@ pub(crate) fn faces(ctx: &mut Ctx, feature: &str) -> Result<()> {
         if ctx.faces.get(f).is_none_or(|face| face.still) {
             continue;
         }
+        let poles = pole_paths(ctx, f)?;
         for map in CharMap::of(ctx, f)? {
-            made.extend(branch(ctx, &map, f, feature)?);
+            made.extend(branch(ctx, &map, f, feature, &poles)?);
         }
     }
     ctx.sides.extend(made);
     Ok(())
+}
+
+/// A sphere's poles, each a vertex with no edge curve: its `v` on the face, its body vertex, and the piece of its path over the span. The
+/// meridians a sphere grazes along end at them, so the sheets they sweep are bounded along these paths.
+fn pole_paths(ctx: &mut Ctx, f: usize) -> Result<Vec<(f64, usize, usize)>> {
+    let Some(face) = ctx.faces.get(f) else { return Ok(Vec::new()) };
+    if !matches!(face.surface, yack_geom::Surface::Sphere(_)) {
+        return Ok(Vec::new());
+    }
+    let id = face.id;
+    let mut found: Vec<(f64, usize)> = Vec::new();
+    for &lp in &ctx.body.face(id).loops {
+        for &c in &ctx.body.lp(lp).coedges {
+            let edge = ctx.body.edge(ctx.body.coedge(c).edge);
+            if edge.curve.is_some() {
+                continue;
+            }
+            let v = edge.start.index();
+            let Some(&p) = ctx.cut0.pool.get(v) else { continue };
+            let at = ctx.faces.get(f).map_or(0.0, |x| x.surface.project(p).y);
+            if !found.iter().any(|&(_, w)| w == v) {
+                found.push((at, v));
+            }
+        }
+    }
+    let n0 = ctx.cut0.pool.len();
+    let span = ctx.span;
+    let mut out = Vec::new();
+    for (v_on_face, v) in found {
+        let pid = ctx.path(v, (span.0, v), (span.1, v + n0))?;
+        out.push((v_on_face, v, pid));
+    }
+    Ok(out)
 }
 
 /// The coordinate along `map` of the body point `p`, a point of the face, at `tau`, taken on the
@@ -45,7 +79,7 @@ fn coord_of(ctx: &Ctx, map: &CharMap, f: usize, tau: f64, p: Point3, hint: Optio
 }
 
 /// The faces the grazing curve of face `f` sweeps.
-fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str) -> Result<Vec<Side>> {
+fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str, poles: &[(f64, usize, usize)]) -> Result<Vec<Side>> {
     let face = ctx.faces.get(f).ok_or_else(|| missing("face"))?;
     let (n0, np0) = (ctx.cut0.pool.len(), ctx.cut0.pieces.len());
     let range = map.range();
@@ -74,6 +108,17 @@ fn branch(ctx: &Ctx, map: &CharMap, f: usize, feature: &str) -> Result<Vec<Side>
             let b = plane.node(Vec2::new(tau, xb), Some(pg.v1 + shift));
             plane.link(a, b, vec![Vec2::new(tau, xa), Vec2::new(tau, xb)], Along::Piece(pid + pshift, true));
             any = true;
+        }
+    }
+    // Where a curve runs by `v` it ends at the poles: the sheet is bounded there by each pole's path.
+    if map.is_across() && any {
+        let n0 = ctx.cut0.pool.len();
+        for &(at, v, pid) in poles {
+            let x = if (at - range.0).abs() <= (at - range.1).abs() { range.0 } else { range.1 };
+            let a = plane.node(Vec2::new(ctx.span.0, x), Some(v));
+            let b = plane.node(Vec2::new(ctx.span.1, x), Some(v + n0));
+            let line = Along::Line { piece: pid, origin: Vec2::new(0.0, x), dir: Vec2::new(1.0, 0.0) };
+            plane.link(a, b, vec![Vec2::new(ctx.span.0, x), Vec2::new(ctx.span.1, x)], line);
         }
     }
     let mut seen: Vec<(usize, Vec2)> = Vec::new();

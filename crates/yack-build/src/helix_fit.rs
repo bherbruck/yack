@@ -117,6 +117,30 @@ fn bezier(b: &[Vec3; 6], t: f64) -> Vec3 {
 /// and a helix that needs more than [`SPAN_BUDGET`] spans.
 #[allow(clippy::too_many_arguments)]
 pub fn conical_helix(origin: Point3, axis: Vec3, x: Vec3, r0: f64, r1: f64, height: f64, start: f64, turns: f64) -> Result<HelixFit> {
+    fit(origin, axis, x, [r0, r1], height, start, turns, None)
+}
+
+/// The spans a conical helix of radius `r0` to `r1` over `turns` needs for the bound to be under
+/// half the linear tolerance; past [`SPAN_BUDGET`] declines.
+pub fn spans_needed(r0: f64, r1: f64, turns: f64) -> Result<usize> {
+    let w = (TAU * turns).abs();
+    let m6 = w.powi(6) * r0.max(r1) + 6.0 * (r1 - r0).abs() * w.powi(5);
+    let need = (m6 / (720.0 * 64.0) / (0.5 * tol::LINEAR)).powf(1.0 / 6.0).ceil().max(1.0);
+    if need.is_nan() || need > SPAN_BUDGET as f64 {
+        return decline("a helix that needs more spans than the budget");
+    }
+    Ok(need as usize)
+}
+
+/// [`conical_helix`] on `spans` spans (at least [`spans_needed`]), so that tracks fitted alike share
+/// one knot vector: the columns of a swept surface's net.
+#[allow(clippy::too_many_arguments)]
+pub fn conical_helix_on(origin: Point3, axis: Vec3, x: Vec3, r0: f64, r1: f64, height: f64, start: f64, turns: f64, spans: usize) -> Result<HelixFit> {
+    fit(origin, axis, x, [r0, r1], height, start, turns, Some(spans))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit(origin: Point3, axis: Vec3, x: Vec3, [r0, r1]: [f64; 2], height: f64, start: f64, turns: f64, spans: Option<usize>) -> Result<HelixFit> {
     let Some(a) = axis.unit() else { return decline("a helix's axis is zero") };
     let Some(xs) = (x - a * x.dot(a)).unit().filter(|_| (x - a * x.dot(a)).norm() > tol::ANGULAR * x.norm()) else {
         return decline("a helix's x lies along its axis");
@@ -131,12 +155,13 @@ pub fn conical_helix(origin: Point3, axis: Vec3, x: Vec3, r0: f64, r1: f64, heig
     let law = Law { start, omega: TAU * turns, r0, dr: r1 - r0 };
     let w = law.omega.abs();
     let m6 = w.powi(6) * r0.max(r1) + 6.0 * law.dr.abs() * w.powi(5);
-    // the least n with m6·(1/(2n))⁶/720 ≤ LINEAR/2
-    let need = (m6 / (720.0 * 64.0) / (0.5 * tol::LINEAR)).powf(1.0 / 6.0).ceil().max(1.0);
-    if need.is_nan() || need > SPAN_BUDGET as f64 {
-        return decline("a helix that needs more spans than the budget");
-    }
-    let n = need as usize;
+    // the least n with m6·(1/(2n))⁶/720 ≤ LINEAR/2, or the n given if it is no fewer
+    let need = spans_needed(r0, r1, turns)?;
+    let n = match spans {
+        Some(given) if given >= need && given <= SPAN_BUDGET => given,
+        Some(_) => return decline("a helix fitted on fewer spans than its bound needs"),
+        None => need,
+    };
     let bound = m6 * (0.5 / n as f64).powi(6) / 720.0;
     let world = |px: f64, py: f64, h: f64| origin + xs * px + ys * py + a * h;
     let mut knots = vec![0.0; 6];

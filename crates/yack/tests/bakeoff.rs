@@ -24,8 +24,10 @@ fn without_cadrs_a_cadrs_only_op_refuses_and_the_rest_keep_their_ladder() {
     let a = block(&Frame::WORLD, [4.0, 4.0, 4.0]).unwrap();
     let b = sphere(&Frame::at([4.0, 4.0, 4.0]), 2.5).unwrap();
     assert_eq!(yack::bakeoff::built_by(&a.union(&b).unwrap()), "springrep");
-    let helix = sweep_helix(&Frame::along([10.0, 0.0, 0.0], [0.0, 62.83, 5.0]).unwrap(), &Profile::circle([0.0, 0.0], 1.0).unwrap(), [0.0; 3], Dir3::Z, Lead::per_turn(5.0), deg(360.0));
-    assert_eq!(helix.unwrap_err().kind, ErrorKind::Unsupported);
+    // a tapered screw of a profile across its axis: yack-build's rung declines it, so only cadrs
+    // would answer (no constructor has cadrs as its only rung since screw_tapered's native one)
+    let tapered = screw_tapered(&Frame::WORLD, &Profile::rectangle([-1.0, 0.0], [1.0, 1.0]).unwrap(), Lead::per_turn(3.0), deg(360.0), 0.1);
+    assert_eq!(tapered.unwrap_err().kind, ErrorKind::Unsupported);
     force(Engine::Both);
 }
 

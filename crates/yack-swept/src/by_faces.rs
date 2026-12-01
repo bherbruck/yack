@@ -38,6 +38,7 @@ use crate::{Motion, Rise};
 use yack_build::sweep::Helix;
 
 mod contact;
+mod curve_cut;
 mod turn;
 
 /// How a face stands to a slide.
@@ -49,6 +50,10 @@ enum Stand {
     /// Its contact lies on one cut, or on two: on each side of them it leads all over or trails
     /// all over. Which, the face's own normals say once splits have left it on one side of each.
     Contact(Cut, Option<Cut>),
+    /// A cylinder's side band whose contact with a turn or a screw is a curve on it, not a cut
+    /// through the solid: the face itself is split along it ([`curve_cut::split_band`]) and each
+    /// region then leads or trails all over.
+    Band,
 }
 
 /// A surface a solid is split along before its faces are swept, and that a piece then lies wholly
@@ -271,7 +276,29 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
             let mut start = body.clone();
             start.transform(&Transform::rotation(*axis_point, axis, a0));
             let how = How::Turn { origin: *axis_point, axis, angle };
-            built(&start, &Sweep { how, feature, kept })
+            let sweep = Sweep { how, feature, kept };
+            // A side band split along its contact curve has no argument that its regions'
+            // prisms keep clear of themselves over a long turn; cut into quarter turns, as a
+            // screw is, its every prism is checked over one (and the union is of their copies).
+            if angle > std::f64::consts::FRAC_PI_2 && has_band(&start, &sweep)? {
+                let steps = (angle / std::f64::consts::FRAC_PI_2).ceil().max(1.0);
+                let step = angle / steps;
+                let quarter =
+                    Sweep { how: How::Turn { origin: *axis_point, axis, angle: step }, feature, kept };
+                let mut prisms = Vec::new();
+                prisms_of(&start, &quarter, &[], &mut prisms).map_err(declined)?;
+                let mut all = Vec::new();
+                for k in 0..(steps as usize) {
+                    let on = Transform::rotation(*axis_point, axis, step * k as f64);
+                    for b in std::iter::once(&start).chain(prisms.iter()) {
+                        let mut moved = b.clone();
+                        moved.transform(&on);
+                        all.push(moved);
+                    }
+                }
+                return yack_boolean::union_all(&all.iter().collect::<Vec<_>>()).map_err(declined);
+            }
+            built(&start, &sweep)
         }
         Motion::Screw { axis_point, axis, from, to, rise } => {
             let axis =
@@ -329,6 +356,12 @@ pub(crate) fn swept(body: &Brep, motion: &Motion, feature: &str) -> Result<Brep>
             yack_boolean::union_all(&all.iter().collect::<Vec<_>>()).map_err(declined)
         }
     }
+}
+
+/// Whether some face of `body` stands to `sweep` as a side band to split along its contact.
+fn has_band(body: &Brep, sweep: &Sweep) -> Result<bool> {
+    let parts = parts_of(body)?;
+    Ok(parts.faces.iter().any(|f| matches!(sweep.stand(f, &parts), Ok(Stand::Band))))
 }
 
 /// The rigid move of turn `t` of the screw about the line through `origin` along the unit `axis`
@@ -413,11 +446,13 @@ fn prisms_of(body: &Brep, sweep: &Sweep, sides: &[Cut], prisms: &mut Vec<Brep>) 
             if solids.len() == 1 { body.clone() } else { yack_boolean::solids_of(body, &[solid]) };
         let parts = parts_of(&piece)?;
         let mut leading = Vec::new();
+        let mut bands = Vec::new();
         let mut cut = None;
         for (k, face) in parts.faces.iter().enumerate() {
             match settled(face, &parts, sweep.stand(face, &parts)?, sides, sweep)? {
                 Stand::Leads => leading.push(k),
                 Stand::Trails | Stand::Along => {}
+                Stand::Band => bands.push(k),
                 Stand::Contact(next, _) => {
                     cut = Some(next);
                     break;
@@ -444,6 +479,31 @@ fn prisms_of(body: &Brep, sweep: &Sweep, sides: &[Cut], prisms: &mut Vec<Brep>) 
             }
             continue;
         }
+        // A side band split along its contact curve: each region that leads sweeps its own, and
+        // every prism of a piece that had one must pass the checker (a split whose regions do
+        // not sweep cleanly is a refusal, never a solid).
+        let split = !bands.is_empty();
+        let parts = if split {
+            let (origin, axis, rise) = match sweep.how {
+                How::Turn { origin, axis, .. } => (origin, axis, 0.0),
+                How::Screw { origin, axis, rise, .. } => (origin, axis, rise),
+                How::Slide { .. } => return Err(Error::Unsupported("by faces: a band on a slide".into())),
+            };
+            let mut cut_parts = parts;
+            for &k in &bands {
+                let (next, regions) = curve_cut::split_band(&cut_parts, k, origin, axis, rise)?;
+                cut_parts = next;
+                for r in regions {
+                    let face = cut_parts.faces.get(r).ok_or_else(|| missing("face"))?;
+                    if leans(face, &cut_parts, sweep)? == Stand::Leads {
+                        leading.push(r);
+                    }
+                }
+            }
+            cut_parts
+        } else {
+            parts
+        };
         // A convex piece's leading faces, slid, sweep one prism together: a line along the
         // slide leaves a convex solid once, so no two of their sweeps overlap, and the sides
         // between two of them cancel. Elsewhere each leading face sweeps its own.
@@ -451,7 +511,13 @@ fn prisms_of(body: &Brep, sweep: &Sweep, sides: &[Cut], prisms: &mut Vec<Brep>) 
             prisms.push(prism(&parts, &leading, sweep)?);
         } else {
             for k in leading {
-                prisms.push(prism(&parts, &[k], sweep)?);
+                let made = prism(&parts, &[k], sweep)?;
+                if split && let Some(issue) = yack_check::check(&made).first() {
+                    return Err(Error::Unsupported(format!(
+                        "by faces: a split band's sweep the checker refuses: {issue}"
+                    )));
+                }
+                prisms.push(made);
             }
         }
     }

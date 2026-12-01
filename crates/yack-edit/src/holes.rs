@@ -126,7 +126,9 @@ fn drill(s: &Brep, holes: &[(Hole, f64)]) -> Result<Brep> {
     if out.face_ids().next().is_none() {
         return Err(Error::Unsupported("re-drilling left nothing".into()));
     }
-    Ok(out)
+    // Checked as it stands, after the renames (rule 8): a result with any issue is a refusal.
+    let issues = crate::check::check(&out);
+    if issues.is_empty() { Ok(out) } else { Err(Error::InvalidResult(issues.into_iter().map(|i| i.to_string()).collect())) }
 }
 
 #[cfg(test)]

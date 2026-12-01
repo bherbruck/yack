@@ -406,7 +406,19 @@ pub fn screw_tapered(frame: &Frame, profile: &Profile, lead: Lead, angle: Angle,
         return Err(Error::invalid(op, "taper", "not finite"));
     }
     let a = angle.radians();
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &|| engine_cadrs::screw_tapered(op, frame, profile, rise, a, taper) }]))
+    let cadrs = || engine_cadrs::screw_tapered(op, frame, profile, rise, a, taper);
+    // yack-build's tapered screw sweep after cadrs, as "native" until a bake-off orders it: built
+    // as `screw` builds its helix (the meridian frame, the same rise); caps `start` and `end`, each
+    // side named after its profile segment; a profile off or across the axis, a track over its
+    // span budget or a sweep that meets itself declines
+    let native = || {
+        let feature = engine::feature();
+        let sketch = engine::profile(op, profile, None)?;
+        let motion = sweep::Helix { origin: engine::p3(frame.origin()), axis: engine::v3(frame.z().vec()), rise, sign: 1.0 };
+        let made = sweep::helix_tapered(&sketch, &engine::meridian(frame), &motion, a, taper, &feature);
+        engine::invalid_declines(op, engine::made(&feature, op, made))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run: &cadrs }, ladder::Rung { name: "native", run: &native }]))
 }
 
 /// `profile`, drawn in the frame's xy plane, carried along the polyline through `corners` (with
@@ -749,11 +761,6 @@ fn reversed(op: &'static str, frame: &Frame, positive: Result<Solid>) -> Result<
     firewall::run(op, || positive.transform_unrecorded(m).map(|s| s.with_moved_history(&positive).through(&positive)))
 }
 
-/// One cadrs rung behind the firewall: the constructors only cadrs builds.
-fn cadrs_only(op: &'static str, run: &dyn Fn() -> Result<Solid>) -> Result<Solid> {
-    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "cadrs", run }]))
-}
-
 /// `profile` extruded `height` along the frame's z with its sides drafted by `draft`: positive
 /// leans them in as they rise (the top smaller), negative out. With `both_ways` the same again
 /// below the profile's plane, the two halves meeting in a crease there.
@@ -837,9 +844,25 @@ pub fn sweep_helix(frame: &Frame, profile: &Profile, axis_point: impl Into<Point
         LeadKind::PerRadian(c) => yack_math::per_turn_of(*c),
         LeadKind::Polynomial(_) => return Err(Error::new(crate::ErrorKind::Unsupported, op, "a helix of growing lead is not built yet")),
     };
-    let (p, a) = (axis_point.into().to_array(), axis.into().to_array());
+    let (point, dir) = (axis_point.into(), axis.into());
+    let (p, a) = (point.to_array(), dir.to_array());
     let turns = yack_math::turns_of(angle.radians());
-    cadrs_only(op, &|| engine_cadrs::sweep_helix(op, frame, profile, p, a, pitch, turns))
+    let cadrs = || engine_cadrs::sweep_helix(op, frame, profile, p, a, pitch, turns);
+    // yack-build's screw sweep first (bake-off doc/donors.md: sweep/helical-pipe, native 100 times
+    // nearer the closed form), cadrs for what it declines; its rise per radian as `screw`'s (a
+    // negative lead descends); caps `start` and `end`, each side named after its profile segment;
+    // a sweep that meets itself declines
+    let native = || {
+        let rise = match &lead.0 {
+            LeadKind::PerRadian(c) => *c,
+            _ => yack_math::per_radian_of(pitch),
+        };
+        let feature = engine::feature();
+        let screw = sweep::Helix { origin: engine::p3(point), axis: engine::v3(dir), rise, sign: 1.0 };
+        let made = sweep::helix(&engine::profile(op, profile, None)?, &engine::frame(frame), &screw, angle.radians(), &feature);
+        engine::invalid_declines(op, engine::made(&feature, op, made))
+    };
+    firewall::op(op, &[], || ladder::ladder(op, &[ladder::Rung { name: "native", run: &native }, ladder::Rung { name: "cadrs", run: &cadrs }]))
 }
 
 /// [`sweep`], the profile turning `twist` about the path and scaling to `end_scale` times its

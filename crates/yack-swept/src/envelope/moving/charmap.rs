@@ -70,6 +70,11 @@ pub(crate) struct CharMap<'c, 'a> {
 }
 
 impl<'c, 'a> CharMap<'c, 'a> {
+    /// Whether the curve runs by the face's `v` (a cylinder, cone or sphere whose curves run along its rulings or meridians).
+    pub(crate) fn is_across(&self) -> bool {
+        matches!(self.kind, Kind::Across { .. })
+    }
+
     /// The grazing curves of face `f`. A torus whose rate's two coefficients vanish together at
     /// some `u` and `τ`, where it grazes along a whole meridian and its curves' `v` turns once
     /// round about that place, is refused.
@@ -87,6 +92,12 @@ impl<'c, 'a> CharMap<'c, 'a> {
             }
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Extrusion(_) => vec![Kind::Linear],
             Surface::Torus(_) => vec![Kind::Harmonic { half: false }, Kind::Harmonic { half: true }],
+            // A sphere's rate is the velocity of its centre against its normal (the turn's part is square to the normal): at each
+            // `v` it is `a cos u + b sin u + c` (the cylinder's form, `Across`) and at each `u` it is `a cos v + b sin v` (the
+            // torus's, `Harmonic`). Where the centre's velocity is square to its axis the great circle of grazing is a
+            // meridian, read by `v`.
+            Surface::Sphere(_) if steep(ctx, face) => vec![Kind::Across { minus: false }, Kind::Across { minus: true }],
+            Surface::Sphere(_) => vec![Kind::Harmonic { half: false }, Kind::Harmonic { half: true }],
             _ => Vec::new(),
         };
         let maps: Vec<CharMap> = kinds

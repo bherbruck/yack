@@ -202,15 +202,27 @@ fn turn_order(ka: f64, kb: f64, ab: impl Fn() -> (Departure, Departure)) -> std:
     ka.total_cmp(&kb)
 }
 
-/// Whether `b` runs back along `a`: the same piece the other way, between the same images.
+/// Whether `b` runs back along `a`: the same piece the other way, between the same vertices over
+/// the same stretch of it with the images of its ends within [`SPIKE_JITTER`], or between the same
+/// images. The stretch is the piece's own parameters, so two images of its end that a fitted
+/// parameter-plane map puts a hair apart (2e-5 across a torus's tube) are still one: it is the same
+/// curve run out and back. A seam edge used both ways has its images a period apart, and is not.
 fn retraces(a: &Trim, b: &Trim, g: &Graph) -> bool {
     a.piece == b.piece
         && a.forward != b.forward
         && a.v0 == b.v1
         && a.v1 == b.v0
-        && g.metric(a.uv0, b.uv1) <= NODE_GAP
-        && g.metric(a.uv1, b.uv0) <= NODE_GAP
+        && ((a.t0 == b.t1
+            && a.t1 == b.t0
+            && g.metric(a.uv0, b.uv1) <= SPIKE_JITTER
+            && g.metric(a.uv1, b.uv0) <= SPIKE_JITTER)
+            || (g.metric(a.uv0, b.uv1) <= NODE_GAP && g.metric(a.uv1, b.uv0) <= NODE_GAP))
 }
+
+/// How far apart, in mm along the surface, the images of one end of a piece run out and back may
+/// be and still be one spike: far more than a fitted map's hair (2e-5 in v across a torus's tube),
+/// far less than the period a seam edge's two uses lie apart.
+const SPIKE_JITTER: f64 = 100.0 * NODE_GAP;
 
 /// `lp` without the spikes in it: trims that run out along a piece and straight back. A boundary
 /// tangent to itself at a corner (a circle meeting a line it touches) bounds a sliver no wider than
@@ -270,6 +282,35 @@ pub(crate) fn split(
         sigma: if reversed { -1.0 } else { 1.0 },
         scale: whole.scale(),
     };
+    // Trims whose ends lie off the surface at their parameter-plane images by more than a
+    // micrometre: each end's gap between the curve's point and the surface's at its image.
+    let offs: String = boundary
+        .iter()
+        .flatten()
+        .chain(cuts.iter())
+        .filter_map(|t| {
+            let c = t.curve.as_ref()?;
+            let gap = |uv: Vec2, p: crate::math::Point3| surface.eval(uv.x, uv.y).dist(p);
+            let (d0, d1) = (gap(t.uv0, t.point(t.t0)), gap(t.uv1, t.point(t.t1)));
+            (d0.max(d1) > 1e-6).then(|| { // tol: a diagnostic's reporting threshold, not a tolerance
+                format!(
+                    "piece {} {} {} v{} to v{}: {:.2e} at ({:.6}, {:.6}), {:.2e} at ({:.6}, {:.6})",
+                    t.piece,
+                    if t.forward { "fwd" } else { "back" },
+                    c.kind(),
+                    t.v0,
+                    t.v1,
+                    d0,
+                    t.uv0.x,
+                    t.uv0.y,
+                    d1,
+                    t.uv1.x,
+                    t.uv1.y
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let boundary: Vec<Vec<Trim>> = boundary
         .into_iter()
         .map(|lp| without_spikes(lp, &g))
@@ -463,7 +504,7 @@ pub(crate) fn split(
                     })
                     .collect();
                 return Err(broken(&format!(
-                    "a region's boundary does not close: after {} trims it enters trim {h} (piece {piece}) again, not its start {h0}; node {node} (vertex {vertex}) at uv ({:.6}, {:.6}) has {leaving} trims leaving and {arriving} arriving [{}]; {} trims live of {}",
+                    "a region's boundary does not close: after {} trims it enters trim {h} (piece {piece}) again, not its start {h0}; node {node} (vertex {vertex}) at uv ({:.6}, {:.6}) has {leaving} trims leaving and {arriving} arriving [{}]; {} trims live of {}; trims off the surface by over 1e-6 at an end [{offs}]",
                     cyc.len(),
                     uv.x,
                     uv.y,
@@ -474,7 +515,35 @@ pub(crate) fn split(
             }
             *seen_h = true;
             cyc.push(h);
-            h = next(h).ok_or_else(|| broken("a boundary ends at a node with no way on"))?;
+            h = match next(h) {
+                Some(on) => on,
+                None => {
+                    // Where the walk stopped: the trim it came by and every live trim at that node.
+                    let node = halves.get(h).map_or(usize::MAX, |x| x.end);
+                    let here = |x: &Half| format!(
+                        "piece {} {} vertices {} to {} ({:.6}, {:.6}) to ({:.6}, {:.6}) node {} to {} twin {:?}",
+                        x.trim.piece,
+                        if x.trim.forward { "fwd" } else { "back" },
+                        x.trim.v0,
+                        x.trim.v1,
+                        x.trim.uv0.x,
+                        x.trim.uv0.y,
+                        x.trim.uv1.x,
+                        x.trim.uv1.y,
+                        x.start,
+                        x.end,
+                        x.twin
+                    );
+                    let came = halves.get(h).map_or(String::new(), here);
+                    let at: Vec<String> =
+                        halves.iter().filter(|x| x.alive && (x.start == node || x.end == node)).map(here).collect();
+                    return Err(broken(&format!(
+                        "a boundary ends at a node with no way on: it came by trim {h} ({came}) to node {node}; {} live trims there [{}]; trims off the surface by over 1e-6 at an end [{offs}]",
+                        at.len(),
+                        at.join("; ")
+                    )));
+                }
+            };
         }
         cycles.push(cyc);
     }
@@ -610,5 +679,41 @@ mod tests {
         let cut = dep(4.711962823, 4.733850150);
         assert_eq!(order(back, cut, edge), Ordering::Less);
         assert_eq!(order(back, edge, cut), Ordering::Greater);
+    }
+
+    #[test]
+    fn a_trim_run_out_and_back_is_a_spike_though_the_images_of_its_end_differ_by_a_hair() {
+        // The dome's piece 91: out from (12.562645, -pi/2) to (12.566371, -pi/2), back to
+        // (12.562645, -pi/2 + 2e-5): the same piece over the same parameters, vertices 80 and 50.
+        use crate::geom::{Curve, Line, Plane};
+        use std::f64::consts::FRAC_PI_2;
+        use crate::math::{Frame, Vec3};
+        use std::rc::Rc;
+        let plane = Surface::Plane(Plane { frame: Frame::WORLD });
+        let g = Graph { surface: &plane, sigma: 1.0, scale: Vec2::new(1.0, 1.0) };
+        let line = Rc::new(Curve::Line(Line { origin: Vec3::ZERO, dir: Vec3::X }));
+        let trim = |forward: bool, (t0, t1): (f64, f64), uv0: Vec2, uv1: Vec2, (v0, v1): (usize, usize)| Trim {
+            piece: 91,
+            forward,
+            curve: Some(line.clone()),
+            pole: Vec3::ZERO,
+            t0,
+            t1,
+            map: UvMap::Affine { origin: Vec2::ZERO, dir: Vec2::new(1.0, 0.0) },
+            uv0,
+            uv1,
+            v0,
+            v1,
+        };
+        let out = trim(true, (TAU - 3.725e-3, TAU), Vec2::new(12.562645, -FRAC_PI_2), Vec2::new(12.566371, -FRAC_PI_2), (80, 50));
+        let back = trim(false, (TAU, TAU - 3.725e-3), Vec2::new(12.566371, -FRAC_PI_2), Vec2::new(12.562645, -FRAC_PI_2 + 2e-5), (50, 80));
+        assert!(retraces(&out, &back, &g));
+        // A seam edge used out and then back on one face: the same piece, vertices and parameters,
+        // but its images a period (2 pi) apart in u: not a spike, whatever the parameters say.
+        let seam_back = trim(false, (TAU, TAU - 3.725e-3), Vec2::new(12.566371 + TAU, -FRAC_PI_2), Vec2::new(12.562645 + TAU, -FRAC_PI_2), (50, 80));
+        assert!(!retraces(&out, &seam_back, &g));
+        // Another stretch of the piece back from the same vertices is not a retrace when the images part.
+        let other = trim(false, (TAU, 6.0), Vec2::new(12.566371, -FRAC_PI_2), Vec2::new(12.562645, -FRAC_PI_2 + 2e-5), (50, 80));
+        assert!(!retraces(&out, &other, &g));
     }
 }

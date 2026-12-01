@@ -73,7 +73,10 @@ pub fn grow_turned(s: &Brep, d: f64, feature: &str) -> Result<Brep> {
         }
     }
     let refs: Vec<&Brep> = pieces.iter().collect();
-    boolean::union_all(&refs)
+    let out = boolean::union_all(&refs)?;
+    // Checked as it stands (rule 8): a result with any issue is a refusal.
+    let issues = crate::check::check(&out);
+    if issues.is_empty() { Ok(out) } else { Err(Error::InvalidResult(issues.into_iter().map(|i| i.to_string()).collect())) }
 }
 
 /// The points within `d` of the boundary of `s`, a solid turned about one axis: a two-sided slab

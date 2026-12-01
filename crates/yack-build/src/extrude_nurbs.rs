@@ -12,6 +12,13 @@
 //!
 //!   Equal ones are a circle's arc, others an ellipse's. Neighbouring arcs of one conic are joined.
 //!   A circle all the way round is one [`Segment::Circle`].
+//!
+//!   An ellipse's arc is given back as exact rational Bézier pieces, not as a periodic ellipse: a
+//!   revolved closed meridian that crosses its axis covers every point twice, at (u, v) and on its
+//!   other half at (u + π, ·), and a reader tracking a loop through the poles can follow the wrong
+//!   copy (bench spline/rational-spheroid). Half an ellipse is one rational cubic, the affine image
+//!   of the semicircle (1, 0), (1, 2), (−1, 2), (−1, 0) weighted 1, ⅓, ⅓, 1; an arc to 0.9π one
+//!   rational quadratic, its middle weight cos(sweep/2); a longer one is halved.
 //! - **Otherwise:** rational Bézier pieces.
 
 use crate::{
@@ -263,9 +270,32 @@ pub fn nurbs_segments(degree: usize, knots: &[f64], ctrl: &[Vec2], weights: Opti
         && (sweep.abs() - TAU).abs() <= SAME * TAU
     {
         let half = |s: f64| Segment::Ellipse { center: *center, rotation: *rotation, major: *major, minor: *minor, start: s, sweep: 0.5 * sweep };
-        return Ok(vec![half(*start), half(start + 0.5 * sweep)]);
+        return Ok([half(*start), half(start + 0.5 * sweep)].into_iter().flat_map(as_bezier).collect());
     }
-    Ok(out)
+    Ok(out.into_iter().flat_map(as_bezier).collect())
+}
+
+/// An ellipse's arc as exact rational Bézier pieces (see the module); other segments as they are.
+fn as_bezier(seg: Segment) -> Vec<Segment> {
+    let Segment::Ellipse { center, rotation, major, minor, start, sweep } = seg else { return vec![seg] };
+    let (m, n) = (Vec2::new(rotation.cos(), rotation.sin()), Vec2::new(-rotation.sin(), rotation.cos()));
+    // the affine map of the unit circle's plane onto the ellipse's
+    let map = |p: Vec2| center + m * (major * p.x) + n * (minor * p.y);
+    let unit = |t: f64| Vec2::new(t.cos(), t.sin());
+    let w = sweep.abs();
+    if (w - PI).abs() <= SAME * PI {
+        // half a turn: the semicircle's cubic, its middle control points 2 out along the middle
+        let (a, b, mid) = (unit(start), unit(start + sweep), unit(start + 0.5 * sweep));
+        let ctrl = [a, a + mid * 2.0, b + mid * 2.0, b].map(map).to_vec();
+        return vec![Segment::Bezier { ctrl, weights: vec![1.0, 1.0 / 3.0, 1.0 / 3.0, 1.0] }];
+    }
+    if w <= 0.9 * PI {
+        let c = (0.5 * w).cos();
+        let ctrl = [unit(start), unit(start + 0.5 * sweep) * (1.0 / c), unit(start + sweep)].map(map).to_vec();
+        return vec![Segment::Bezier { ctrl, weights: vec![1.0, c, 1.0] }];
+    }
+    let half = |s: f64| Segment::Ellipse { center, rotation, major, minor, start: s, sweep: 0.5 * sweep };
+    [half(start), half(start + 0.5 * sweep)].into_iter().flat_map(as_bezier).collect()
 }
 
 #[cfg(test)]
@@ -289,19 +319,80 @@ mod tests {
     }
 
     #[test]
-    fn a_rational_half_ellipse_is_one_ellipse_arc() {
-        // Semi-axes 6 (x) and 10 (y) about the origin, from (0, −10) round x > 0 to (0, 10):
-        // two quarter arcs with corner weights √½, one arc of the ellipse of sweep π.
+    fn a_rational_half_ellipse_is_one_rational_cubic() {
+        // Semi-axes 6 (x) and 10 (y) about the origin, from (0, −10) round x > 0 to (0, 10): two
+        // quarter arcs with corner weights √½, joined as half an ellipse, given back as the
+        // semicircle's rational cubic mapped onto it: one segment, not a periodic ellipse.
         let ctrl = [v(0.0, -10.0), v(6.0, -10.0), v(6.0, 0.0), v(6.0, 10.0), v(0.0, 10.0)];
         let h = 0.5f64.sqrt();
         let knots = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
         let s = nurbs_segments(2, &knots, &ctrl, Some(&[1.0, h, 1.0, h, 1.0]), false).unwrap();
-        let [seg @ Segment::Ellipse { major, minor, sweep, center, .. }] = s.as_slice() else { panic!("{s:?}") };
-        assert!((major - 10.0).abs() <= 1e-12 && (minor - 6.0).abs() <= 1e-12 && (sweep.abs() - PI).abs() <= 1e-12 && center.norm() <= 1e-12, "{s:?}");
-        // its ends and middle where the NURBS has them
+        let [seg @ Segment::Bezier { ctrl: c, weights }] = s.as_slice() else { panic!("not one Bézier: {s:?}") };
+        assert!(c.len() == 4 && weights.len() == 4, "degree {} weights {:?}", c.len().saturating_sub(1), weights);
+        // its ends and its middle where the ellipse has them
         for (t, want) in [(0.0, v(0.0, -10.0)), (0.5, v(6.0, 0.0)), (1.0, v(0.0, 10.0))] {
             assert!((seg.at(t) - want).norm() <= 1e-12, "{t}: {:?}", seg.at(t));
         }
+        // every point on x²/36 + y²/100 = 1, x ≥ 0
+        for k in 1..20 {
+            let p = seg.at(f64::from(k) / 20.0);
+            let on = p.x * p.x / 36.0 + p.y * p.y / 100.0;
+            assert!((on - 1.0).abs() <= 1e-12 && p.x >= 0.0, "{k}: {p:?} gives {on}");
+        }
+    }
+
+    /// One short line of what the reader sees of the parts' edge 0 on face 0's surface: `u` and `v`
+    /// of `project` at 17 points (2 decimals), the worst project-then-eval distance, the `u` its
+    /// surface gives the curve's own point at t = 0.5 back, and the worst distance of the
+    /// `project_near` walks seeded at u = 0 and u = 2π.
+    fn seam_report(parts: &crate::build::Parts) -> String {
+        let (Some(face), Some((c, a, b))) = (parts.faces.first(), parts.edges.first()) else { return "none".into() };
+        let s = &face.surface;
+        let (Some(&pa), Some(&pb)) = (parts.points.get(*a), parts.points.get(*b)) else { return "pts".into() };
+        let Some((t0, t1)) = crate::build::edge_range(c, pa, pb, a == b) else { return "range".into() };
+        let at = |i: u32| t0 + (t1 - t0) * f64::from(i) / 16.0;
+        let uvs: Vec<Vec2> = (0..=16).map(|i| s.project(c.eval(at(i)))).collect();
+        let worst = (0..=16u32).map(|i| s.eval(uvs[i as usize].x, uvs[i as usize].y).dist(c.eval(at(i)))).fold(0.0, f64::max);
+        let walk = |u0: f64| {
+            let mut prev = Vec2::new(u0, uvs[0].y);
+            (0..=16).map(|i| {
+                prev = s.project_near(c.eval(at(i)), prev);
+                s.eval(prev.x, prev.y).dist(c.eval(at(i)))
+            }).fold(0.0, f64::max)
+        };
+        let u: Vec<String> = uvs.iter().map(|q| format!("{:.2}", q.x)).collect();
+        let v: Vec<String> = uvs.iter().map(|q| format!("{:.2}", q.y)).collect();
+        format!("SEAM {} t({t0},{t1}) u[{}] v[{}] d{:.1e} w0 {:.1e} w2pi {:.1e}", c.kind(), u.join(" "), v.join(" "), worst, walk(0.0), walk(TAU))
+    }
+
+    #[test]
+    fn the_spheroid_it_revolves_reads_back_through_the_reader_s_path() {
+        // The half ellipse closed by the axis, revolved about it: the spheroid 4π·6²·10/3 = 480π,
+        // one face; then taken apart and built again as a file's solid is (parts_of → solid_of,
+        // the path a STEP read takes): the same volume and area.
+        let ctrl = [v(0.0, -10.0), v(6.0, -10.0), v(6.0, 0.0), v(6.0, 10.0), v(0.0, 10.0)];
+        let h = 0.5f64.sqrt();
+        let knots = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let mut segments: Vec<crate::profile::NamedSegment> = nurbs_segments(2, &knots, &ctrl, Some(&[1.0, h, 1.0, h, 1.0]), false)
+            .unwrap()
+            .into_iter()
+            .map(|g| crate::profile::NamedSegment::new(g, "side"))
+            .collect();
+        segments.push(crate::profile::NamedSegment::new(Segment::Line { a: v(0.0, 10.0), b: v(0.0, -10.0) }, "axis"));
+        let profile = crate::profile::Profile { loops: vec![crate::profile::ProfileLoop { segments }] };
+        let plane = crate::math::Frame::new(Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let b = crate::sweep::revolve(&profile, &plane, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), TAU, "s").unwrap();
+        let issues = crate::check::check(&b);
+        assert!(issues.is_empty(), "checker: {issues:?}");
+        let want = 480.0 * PI;
+        let (v0, a0) = (crate::measure::volume(&b), crate::measure::area(&b));
+        assert!((v0 - want).abs() <= 1e-9 * want, "volume {v0} against {want}");
+        assert_eq!(b.face_count(), 1, "faces");
+        let parts = crate::build::parts_of(&b).unwrap();
+        let report = seam_report(&parts);
+        let back = match crate::build::solid_of(&parts) { Ok(x) => x, Err(e) => panic!("{report} | {}", format!("{e:?}").chars().take(90).collect::<String>()) };
+        let (v1, a1) = (crate::measure::volume(&back), crate::measure::area(&back));
+        assert!((v1 - v0).abs() <= 1e-9 * v0 && (a1 - a0).abs() <= 1e-9 * a0, "read back V {v1} A {a1} against V {v0} A {a0}");
     }
 
     #[test]

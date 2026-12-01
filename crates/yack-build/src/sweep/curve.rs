@@ -271,6 +271,7 @@ pub fn along_curve(
         end_frame: Frame::new(last.at, last.t, last.e1)?,
         screw: None,
         turn_cut: std::f64::consts::TAU,
+        track: None,
     };
     assemble(&loops, frame, &motion, feature)
 }

@@ -746,11 +746,14 @@ fn the_native_sewn_rung_names_its_faces_for_history() -> Result<()> {
 
 
 /// draft runs springrep first: a boss's side drafted on that rung under `force_op`, every face
-/// with a History origin (invariant 3); a T block's sides drafted until its bar and stem close,
-/// which springrep declines, is still answered, by cadrs.
+/// with a History origin (invariant 3); a T block's sides drafted 45° until its bar and stem close,
+/// which the faces' moves decline, is built on that rung too, as its bar's and stem's roofs: every
+/// face with an origin, and V the integral of its sections, the bar [d, 20 − d] × [d, 4 − d] with the
+/// stem [7 + d, 13 − d] × [d, 16 − d] at height d (quadratic in d on [0, 2] and [2, 3], so Simpson's
+/// rule on each is exact).
 #[cfg(feature = "bakeoff")]
 #[test]
-fn the_springrep_draft_rung_names_its_faces_and_falls_through_to_cadrs() -> Result<()> {
+fn the_springrep_draft_rung_names_its_faces_and_builds_the_closing_t_block() -> Result<()> {
     use yack::bakeoff::{Engine, built_by, force, force_op};
     let plate = block(&Frame::at([-20.0, -20.0, 0.0]), [40.0, 40.0, 5.0])?;
     let part = plate.union(&cylinder(&Frame::at([0.0, 0.0, 5.0]), 8.0, 12.0)?)?;
@@ -766,8 +769,15 @@ fn the_springrep_draft_rung_names_its_faces_and_falls_through_to_cadrs() -> Resu
     let tee = extrude(&Frame::WORLD, &Profile::polygon(&t)?, 8.0)?;
     let sides = tee.faces_where(|f| f.bbox().max.z - f.bbox().min.z > 1.0)?;
     let closed = tee.draft(&sides, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], deg(45.0))?;
-    assert_eq!(built_by(&closed), "cadrs");
-    assert!(closed.check().is_empty() && closed.volume() > 0.0);
+    assert_eq!(built_by(&closed), "springrep");
+    assert!(closed.check().is_empty());
+    let found = audit("draft", &[&tee], &closed);
+    assert!(found.is_empty(), "draft: {found:?}");
+    let low = |d: f64| (20.0 - 2.0 * d) * (4.0 - 2.0 * d) + (6.0 - 2.0 * d) * (16.0 - 2.0 * d) - (6.0 - 2.0 * d) * (4.0 - 2.0 * d);
+    let high = |d: f64| (6.0 - 2.0 * d) * (16.0 - 2.0 * d);
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| (b - a) / 6.0 * (f(a) + 4.0 * f(0.5 * (a + b)) + f(b));
+    let v = simpson(&low, 0.0, 2.0) + simpson(&high, 2.0, 3.0);
+    assert!((closed.volume() - v).abs() <= 1e-9 * v, "volume {} against {v}", closed.volume());
     Ok(())
 }
 

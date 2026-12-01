@@ -21,7 +21,6 @@ use yack_build::sweep;
 use yack_tol as tol;
 use yack_topo as topo;
 use yack_tweak as tweak;
-#[cfg(test)]
 use yack_check as check;
 #[cfg(test)]
 use yack_build::primitive;
@@ -48,6 +47,7 @@ mod offset_in;
 mod grow_turned;
 mod erode_band;
 mod holes;
+mod draft_roof;
 mod prism_erode;
 mod rim_prism;
 mod rounded_shell;

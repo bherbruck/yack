@@ -110,6 +110,10 @@ const PROJECTION_STEPS: usize = 60;
 /// How many seeds after the nearest a projection that starts stuck at a pole tries.
 const POLE_RETRIES: usize = 3;
 
+/// How far past a non-periodic revolution meridian's domain, as a fraction of it, a projection's
+/// `v` still counts as on the meridian: rounding at its ends, never its extrapolation.
+const DOMAIN_SLACK: f64 = 1e-9; // tol: relative parameter rounding at a curve's end
+
 /// The most Newton steps along an extrusion's curve.
 const EXTRUSION_STEPS: usize = 30;
 
@@ -547,9 +551,35 @@ impl Surface {
     fn refine_projection(&self, p: Point3, seeds: impl Iterator<Item = Vec2>) -> Vec2 {
         let mut scored: Vec<(f64, Vec2)> = seeds.map(|seed| (self.eval(seed.x, seed.y).dist(p), seed)).collect();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A revolution's meridian that is not periodic has an end: past it the curve's formula runs
+        // on (across the axis, for a meridian ending on it), and a Newton step from a pole seed can
+        // land there, on a point of that extrapolated curve, which is no point of the face's
+        // surface. Such a result is clipped: `v` to the nearer end of the meridian's domain and `u`
+        // to that end's own angle round the axis from p (the true closest point may be the pole
+        // end itself), and the next seed is tried; the closest of the results is kept.
+        let clip = match self {
+            Surface::Revolution(revolution) if revolution.curve.period().is_none() => {
+                let (a, b) = revolution.curve.domain();
+                (a.is_finite() && b.is_finite()).then(|| {
+                    let frame = Frame::from_axis(revolution.origin, revolution.axis).unwrap_or(Frame::WORLD);
+                    (a, b, frame, &revolution.curve)
+                })
+            }
+            _ => None,
+        };
         let mut best: Option<(f64, Vec2)> = None;
-        for &(_, seed) in scored.iter().take(POLE_RETRIES + 1) {
-            let (uv, stuck) = self.newton_from(p, seed);
+        let tries = if clip.is_some() { scored.len() } else { POLE_RETRIES + 1 };
+        for &(_, seed) in scored.iter().take(tries) {
+            let (mut uv, mut stuck) = self.newton_from(p, seed);
+            if let Some((a, b, frame, curve)) = clip {
+                let slack = DOMAIN_SLACK * (b - a);
+                if uv.y < a - slack || uv.y > b + slack {
+                    let v = uv.y.clamp(a, b);
+                    let q = frame.to_local(curve.eval(v));
+                    uv = Vec2::new((angle_of(frame.to_local(p)) - angle_of(q)).rem_euclid(TAU), v);
+                    stuck = true;
+                }
+            }
             let distance = self.eval(uv.x, uv.y).dist(p);
             if best.is_none_or(|(least, _)| distance < least) {
                 best = Some((distance, uv));
@@ -735,6 +765,43 @@ mod tests {
                 let uv = s.project(q);
                 assert!((uv.y - want).abs() <= 1e-12, "{major} {minor} ({u}, {v}): v {} against {want}", uv.y);
                 assert!((uv.x - angle_of(local)).abs() <= 1e-12, "{major} {minor} ({u}, {v}): u {} against {}", uv.x, angle_of(local));
+            }
+        }
+    }
+
+    #[test]
+    fn a_revolved_meridian_that_ends_on_its_axis_projects_within_its_domain() {
+        // The semicircle of radius 5 in the xz plane from (0, 0, −5) round x > 0 to (0, 0, 5), as
+        // a rational cubic (not periodic: its formula runs on past t = 0 and 1, across the axis),
+        // revolved about z: a sphere. A point of the meridian near either pole projects to its own
+        // place, t within [0, 1] and u = 0 (mod 2π), never to the extrapolated curve half a turn
+        // round.
+        let ctrl = vec![Vec3::new(0.0, 0.0, -5.0), Vec3::new(10.0, 0.0, -5.0), Vec3::new(10.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 5.0)];
+        let meridian = crate::NurbsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], ctrl, Some(vec![1.0, 1.0 / 3.0, 1.0 / 3.0, 1.0])).unwrap();
+        let curve = Curve::Nurbs(Box::new(meridian));
+        let s = Surface::Revolution(Box::new(Revolution { curve: curve.clone(), origin: Vec3::ZERO, axis: Vec3::Z }));
+        for t in [0.01, 0.03, 0.0625, 0.3, 0.5, 0.7, 0.9375, 0.97, 0.99] {
+            let q = curve.eval(t);
+            let uv = s.project(q);
+            let u_off = uv.x.rem_euclid(TAU).min(TAU - uv.x.rem_euclid(TAU));
+            let back = s.eval(uv.x, uv.y).dist(q);
+            assert!((0.0..=1.0).contains(&uv.y) && u_off <= 1e-9 && back <= 1e-9, "t {t}: uv ({}, {}) back {back:e}", uv.x, uv.y);
+        }
+    }
+
+    #[test]
+    fn periodic_and_closed_meridians_project_as_before() {
+        // A circle's and a closed ellipse's revolution (periodic meridians: no end, no clipping):
+        // their points come back to themselves, each at the meridian parameter it was made at.
+        let circle = Curve::Circle(Circle { frame: Frame::new(Vec3::new(8.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(), radius: 2.0 });
+        let ellipse = Curve::Ellipse(crate::Ellipse { frame: Frame::new(Vec3::ZERO, -Vec3::Y, Vec3::Z).unwrap(), major: 10.0, minor: 6.0 });
+        for curve in [circle, ellipse] {
+            assert!(curve.period().is_some(), "{} is periodic", curve.kind());
+            let s = Surface::Revolution(Box::new(Revolution { curve: curve.clone(), origin: Vec3::ZERO, axis: Vec3::Z }));
+            for (u, v) in [(0.4, 0.3), (2.0, 1.7), (4.0, 2.9), (5.5, 5.0)] {
+                let q = s.eval(u, v);
+                let uv = s.project(q);
+                assert!(s.eval(uv.x, uv.y).dist(q) <= 1e-9, "{} ({u}, {v}) to ({}, {})", curve.kind(), uv.x, uv.y);
             }
         }
     }

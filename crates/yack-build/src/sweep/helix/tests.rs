@@ -149,3 +149,33 @@ fn a_pipe_that_reaches_its_next_coil_declines() {
     let got = r.as_ref().map(|b| format!("built, {} faces", b.face_count())).unwrap_or_else(|e| format!("{e:?}"));
     assert!(matches!(r, Err(Error::Unsupported(_))), "not declined: {got}");
 }
+
+#[test]
+fn a_tapered_screw_holds_its_section_times_its_centroid_s_sweep() {
+    // A 2 × 1 section 10 out in a meridian, turned half a turn at 8 a turn and moving out 0.5 a
+    // radian. A plane region moving rigidly sweeps ∫ A·(v_c · n) dθ, and the meridian's normal is
+    // tangential, so v_c · n = r̄ + τθ: V = A·(r̄Θ + τΘ²/2) = 2·(10π + 0.5·π²/2).
+    let section = Profile::rect(Vec2::ZERO, 2.0, 1.0);
+    let b = helix_tapered(&section, &meridian(), &about_z(8.0, 1.0), PI, 0.5, "t").unwrap();
+    let want = 2.0 * (10.0 * PI + 0.5 * PI * PI / 2.0);
+    let v = measure::volume(&b);
+    assert!(rel(v, want) <= 1e-6, "volume {v} against {want}, {:e}", rel(v, want));
+    // four sides cut at the quarter turn, and the two caps
+    assert_eq!(b.face_count(), 10, "faces");
+}
+
+#[test]
+fn a_tapered_screw_that_meets_its_next_turn_declines() {
+    // A section 6 tall at 3 a turn over two turns: each turn overlaps the next by 3.
+    let r = helix_tapered(&Profile::rect(Vec2::ZERO, 2.0, 6.0), &meridian(), &about_z(3.0, 1.0), 2.0 * TAU, 0.1, "t");
+    let got = r.as_ref().map(|b| format!("built, {} faces", b.face_count())).unwrap_or_else(|e| format!("{e:?}"));
+    assert!(matches!(r, Err(Error::Unsupported(_))), "not declined: {got}");
+}
+
+#[test]
+fn a_taper_through_the_axis_declines() {
+    // 9 to 11 out, moving in 10 a radian over half a turn: through the axis.
+    let r = helix_tapered(&Profile::rect(Vec2::ZERO, 2.0, 1.0), &meridian(), &about_z(8.0, 1.0), PI, -10.0, "t");
+    let got = r.as_ref().map(|b| format!("built, {} faces", b.face_count())).unwrap_or_else(|e| format!("{e:?}"));
+    assert!(matches!(r, Err(Error::Unsupported(_))), "not declined: {got}");
+}

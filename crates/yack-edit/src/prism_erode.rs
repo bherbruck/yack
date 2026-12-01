@@ -206,6 +206,10 @@ pub(crate) fn shrunk(s: &Brep, d: f64, feature: &str) -> Option<Result<Brep>> {
             }
         }
         out
+    }).and_then(|out| {
+        // Checked as it stands (rule 8): a result with any issue is a refusal.
+        let issues = crate::check::check(&out);
+        if issues.is_empty() { Ok(out) } else { Err(Error::InvalidResult(issues.into_iter().map(|i| i.to_string()).collect())) }
     }))
 }
 

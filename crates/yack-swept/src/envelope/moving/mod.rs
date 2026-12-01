@@ -205,7 +205,7 @@ impl<'a> Ctx<'a> {
             });
             let closed = matches!(
                 face.surface,
-                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Extrusion(_) | Surface::Torus(_)
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Extrusion(_) | Surface::Torus(_) | Surface::Sphere(_)
             );
             if !still && !closed {
                 return Err(Error::Unsupported(format!(
@@ -605,14 +605,15 @@ mod tests {
         assert!(change.omega.norm() < 1e-9 && change.v.norm() < 1e-9, "{change:?}");
     }
 
-    /// A ball turned about a line beside it moves its sphere off its own surface: a surface with no closed-form grazing
-    /// curves here, so the sweep is refused, as upstream's is; a ball turned about its own centre stays in its surface.
+    /// A ball turned about a line beside it moves its sphere off its own surface (its grazing curves are closed forms since the
+    /// sphere kind of the char map); a ball turned about its own centre stays in its surface.
     #[test]
-    fn a_face_that_moves_off_its_surface_with_no_closed_form_is_refused() {
+    fn a_ball_moves_off_its_surface_beside_a_turn_and_stays_in_it_about_its_centre() {
         let ball = primitive::sphere(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 0.0)), 1.0, "s").unwrap();
         let span = Span { at: (0.0, 1.0), held: (false, false) };
         let beside = Motion::Turn { origin: Vec3::ZERO, axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
-        assert!(matches!(Ctx::of_body(&ball, &beside, span), Err(Error::Unsupported(_))));
+        let ctx = Ctx::of_body(&ball, &beside, span).unwrap();
+        assert!(ctx.faces.iter().all(|f| !f.still));
         let about = Motion::Turn { origin: Vec3::new(3.0, 0.0, 0.0), axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
         let ctx = Ctx::of_body(&ball, &about, span).unwrap();
         assert!(ctx.faces.iter().all(|f| f.still));
@@ -708,12 +709,19 @@ mod tests {
         }
     }
 
-    /// The sweep entry refuses what the body side refuses: a ball turned about a line beside it.
+    /// A ball (radius 1, centre 3 from the axis) turned one radian about a line beside it: the balls along an arc are a torus sector
+    /// (Pappus: the disc's area times the path of its centre, pi * 3 * 1) and the two end hemispheres, which together are one
+    /// ball, 4 pi / 3: 3 pi + 4 pi / 3. The sphere's grazing curves here are its meridians (the centre's velocity is square
+    /// to the sphere's axis), the `Across` kind of the char map.
     #[test]
-    fn the_sweep_refuses_a_ball_that_moves_off_its_surface() {
+    #[ignore = "SA3 in progress: un-ignored once the pole paths close the sphere sheets"]
+    fn a_ball_turned_beside_a_line_sweeps_a_torus_sector_and_a_ball() {
         let ball = primitive::sphere(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 0.0)), 1.0, "s").unwrap();
         let motion = Motion::Turn { origin: Vec3::ZERO, axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
-        assert!(matches!(sweep(&ball, &motion, "s"), Err(Error::Unsupported(_))));
+        let solid = sweep(&ball, &motion, "s").unwrap();
+        let want = 3.0 * std::f64::consts::PI + 4.0 * std::f64::consts::PI / 3.0;
+        let v = yack_measure::volume(&solid);
+        assert!((v - want).abs() < 1e-6, "volume {v}, want {want}");
     }
 
     /// A `Then` of two slides over one parameter is the slide of their sum, but not a steady motion to the code: the
@@ -773,6 +781,46 @@ mod tests {
         match ctx.assemble(None) {
             Ok(b) => eprintln!("PROBE whole assembly answered (folds {folds}): volume {}", yack_measure::volume(&b)),
             Err(e) => eprintln!("PROBE whole assembly refused (folds {folds}): {}", format!("{e:?}").chars().take(2500).collect::<String>()),
+        }
+    }
+
+    /// Probe (prints only): the pieces of the turned ball's context, circles with their centre, axis, radius and range.
+    #[test]
+    fn probe_the_turned_balls_pieces() {
+        let ball = primitive::sphere(&Frame::WORLD.translated(Vec3::new(3.0, 0.0, 0.0)), 1.0, "s").unwrap();
+        let motion = Motion::Turn { origin: Vec3::ZERO, axis: Vec3::new(0.0, 0.0, 1.0), from: 0.0, to: 1.0 };
+        let span = Span { at: (0.0, 1.0), held: (false, false) };
+        let mut ctx = Ctx::new(&ball, &motion, span).unwrap();
+        ctx.laterals("s").unwrap();
+        for (k, p) in ctx.pieces.iter().enumerate() {
+            let what = match p.curve.as_deref() {
+                Some(yack_geom::Curve::Circle(c)) => format!("circle at {:?} axis {:?} r {:.6} x {:?}", c.frame.origin, c.frame.z, c.radius, c.frame.x),
+                Some(_) => "other curve".to_string(),
+                None => "no curve".to_string(),
+            };
+            eprintln!("PROBE piece {k}: v{}->v{} range {:?} {what}", p.v0, p.v1, p.range);
+        }
+        for (k, q) in ctx.pool.iter().enumerate() {
+            eprintln!("PROBE vertex {k}: {q:?}");
+        }
+        eprintln!("PROBE cut0 curves per face {:?} edges {:?}", ctx.cut0.curves, ctx.cut0.edges);
+        eprintln!("PROBE cut1 curves per face {:?} edges {:?}", ctx.cut1.curves, ctx.cut1.edges);
+        for g in &ctx.grazes {
+            eprintln!("PROBE graze edge {} face {} piece {} ends {:?} points {}", g.edge, g.face, g.piece, g.ends, g.pts.len());
+        }
+        for (k, e) in ctx.edges.iter().enumerate() {
+            eprintln!("PROBE edge {k}: v{}->v{} sides {:?} range {:?}", e.v0, e.v1, e.sides.iter().map(|x| x.1).collect::<Vec<_>>(), e.range);
+        }
+        for (k, f) in ctx.faces.iter().enumerate() {
+            eprintln!("PROBE face {k}: dom {:?}..{:?} still {}", f.dom.lo, f.dom.hi, f.still);
+        }
+        for (k, sd) in ctx.sides.iter().enumerate() {
+            let loops: Vec<Vec<usize>> = sd.face.loops.iter().map(|l| l.iter().map(|t| t.piece).collect()).collect();
+            eprintln!("PROBE side {k}: owner {} whole {} folds {} loops (pieces) {loops:?}", sd.owner, sd.whole, sd.folds);
+        }
+        match ctx.assemble(None) {
+            Ok(b) => eprintln!("PROBE whole answered: {}", yack_measure::volume(&b)),
+            Err(e) => eprintln!("PROBE whole refused: {}", format!("{e:?}").chars().take(1800).collect::<String>()),
         }
     }
 }

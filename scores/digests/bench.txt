@@ -1,5 +1,5 @@
-# Solid::digest() per result (cargo xtask digest); tree 70f8c53+c846a7e2
-# reason: M4: band growth for drilled plates through the horn torus (DP1), rolling round between a plane and a coaxial torus (-186) (snapshot 43)
+# Solid::digest() per result (cargo xtask digest); tree 8952f5e+11f2ecbe
+# reason: M4: T-block draft roofs native (TB1), end checks on offset fallbacks (EC1), screw_tapered and sweep_helix native rungs behind cadrs and sweep_helix native first (-313/-314/-315), rational spheroid as Bézier meridian with projection clip (-294), cylinder-band split for turns (-295), -74 reverted (-81), retrace spikes bounded (-79) (snapshot 45)
 boolean/box-minus-through-cylinder a383360aa7cad335c1244b4fd0f92fecf2e3d5223cb2ca561f8e01868942566e
 boolean/boxes-common 6ca20909349786779d9a0e4c4be4544baf4933abea25fa93b059c8e87d5ef91d
 boolean/boxes-cut 73fe72cd0177fde9fe6237ddcb2f3ba0e951e5218eb4576198cd4bfd058b6c68
@@ -85,7 +85,7 @@ draft/l-block-sides-drafted-until-its-arms-close 27d017c36679999e9831db1dcd1b0ca
 draft/pocket-walls ccd993e2c40f1f1830d8eadb0d3ef5ba0f7ce94ded52f0d83a6b19a3adc587c5
 draft/rounded-box-sides dd4ff3729a2461f3ba7aed7f10dc016290432e44a4dc62ddfb37fec503a113d7
 draft/rounded-pocket-walls a26dc5da849538a338039a3e8d51aa763ed0014788417957e3ea382f902198a3
-draft/t-block-sides-drafted-until-its-bar-and-stem-close 5487ceb867cbd2ec2e07f1680e0afb50f390bd98011d4b0deb2f676563d6f70c
+draft/t-block-sides-drafted-until-its-bar-and-stem-close 18a5a00236c23894450edc8e0aee67efe1f24ab744043e3c9f84420487366ad7
 edit/ball-flat-deleted c5e33203295abef1d872881b545857bdb4dc84cc6074605db1ffeb4ace963743
 edit/ball-on-plate-root-bevel-deleted 11157bc1e5ffef9871bfa11d986cc6e6df33f51814eccbf34e44bf8aaa34bc50
 edit/ball-on-plate-root-round-deleted 80133ff725699bc463173f37b0610a27ec616b608559c928d4223ab7d09e036c
@@ -332,12 +332,12 @@ spline/peanut-prism ee0396cefff28c821d47169f497b9362dc24adc32ff64aaa7fe2dc1a73cf
 spline/pipe-on-planar-cubic 85c5efd6115176dddea88f48a32a6187e1db13ba8ab67c6f20bf404769463936
 spline/pipe-on-twisted-cubic f585f67f295443c244910ef7461b27d4d1be2cfd8c39cdea60a861ec0d8c4f26
 spline/rational-cap 77d62e45b933570e8b0b46dde6ae4b2de71e39eb8989dfa0ad0b8a8f5f10ffc2
-spline/rational-spheroid 52049dba717a38f58a4fd59f851f47a01fcc019e8956c9343db09d361a4fa1ac
+spline/rational-spheroid e24302a8fb5751c41262c2021542b248419dd2871d2469bd8633082a2f2716e3
 spline/revolved-cubic-dome db17ad02c04d9ac64f1c47c397c4dd589adba98d7900ae44f966fafb5915635d
 spline/square-on-planar-cubic ae18002e920cfe8dbaed432a2b9ea00702f3010cac35ed3695bcad0891d2603f
 sweep/circle-along-arc 1df0ac125e7202de032bceb60b8a0e5a2baa86c9417ef2e547529cc370609699
 sweep/duct-elbow 6b59b7a0b63e43c7ae5dbeabfff769b5eb69c11b6296a4fc90663c5a2e6fd939
-sweep/helical-pipe c834ffd1fb97d79fe65cf74d4e5352981aa19c48c7885a21bcc55649cf804d21
+sweep/helical-pipe dd4b9751acce65a45fd71124869e82d93a6ed51994136847aa1e583a104862fc
 sweep/helical-pipe-round-ends 1c538c87343669bad6b5bfc62dc1a528f957471f8ebf7684f99d71d01a7c81bb
 sweep/hollow-reducer 0cf30532994d9be228071812ccb44402f2bd3c7061c73d87abbfc5f2ae461788
 sweep/mitered-elbow 0e3f579fe86aaf57538fd1fa3ad8f819613f1631a7e46669869bf5a80f06a05f
@@ -376,7 +376,7 @@ swept/drafted-slot-screwed-through-rod 9f4b18e72e0c8564461e952bac4fd3854d501db07
 swept/drill-pushed-through-plate fdaa885a5b37ce38d75780fc9bbb00b129e5e6f462306b73bb8c4e78af35425b
 swept/drill-swung-partway-into-ring-sector 9b9de8527c7390e207afe5162f751c0f28d0d5a3d2ab06d5470c74bb279e59d1
 swept/drum-end-screwed-through-rod 28a64e97ff37ee903a7edd79526348a0e947a248475382f8aa55ee65c65e8fe7
-swept/drum-leaning-across-a-turn f5cefa1687501ecb6ba4a7e0692ecc17e1bbd3fc15e56e7e753f2d3ac2b6bbcb
+swept/drum-leaning-across-a-turn 7b74ddcdaeb6e6520f1d71755d2e85b689d577d52e7fdd03eb0cd414ccf4cc73
 swept/drum-leaning-to-a-screw 9479a3c54c4c277c8eba344eed9b92111648c15d6fa349d58492d90d7bca11b8
 swept/drum-plunged-aslant-into-plate 5a3bceb45eba24b3d0dbc653946e31e69454c7d5ff6ca89c6f7b4f587be26385
 swept/drum-pushed-through-plate af77f27939cd7be9bbbb6950f05ad3c128e97644d7d7c4d9e8da1c4678ada600

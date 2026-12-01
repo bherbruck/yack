@@ -55,12 +55,14 @@ pub(super) fn stand(face: &PartFace, origin: Point3, axis: Vec3) -> Result<Stand
         Surface::Cylinder(c) if parallel(c.frame.z) => Ok(contact(c.frame.origin)),
         Surface::Cone(c) if parallel(c.frame.z) && on_axis(c.frame.origin) => Ok(Stand::Along),
         Surface::Torus(t) if parallel(t.frame.z) && on_axis(t.frame.origin) => Ok(Stand::Along),
-        // A cone, torus or cylinder off the axis whose contacts are planes (w-h5's contact.rs).
-        other => super::contact::stand_off_axis(face, origin, axis).unwrap_or_else(|| {
-            Err(Error::Unsupported(format!(
+        // A cone, torus or cylinder off the axis whose contacts are planes (w-h5's contact.rs);
+        // else a cylinder's side band is split along its contact curve (curve_cut.rs).
+        other => super::contact::stand_off_axis(face, origin, axis).unwrap_or_else(|| match other {
+            Surface::Cylinder(_) => Ok(Stand::Band),
+            _ => Err(Error::Unsupported(format!(
                 "by faces: a {} face a turn crosses is not built yet",
                 other.kind()
-            )))
+            ))),
         }),
     }
 }
@@ -285,6 +287,8 @@ pub(super) fn screw_stand(
         Surface::Torus(t) if parallel(t.frame.z) && on_axis(t.frame.origin) => {
             Ok(Stand::Contact(Cut::Plane { origin: t.frame.origin, normal: axis }, None))
         }
+        // A cylinder's side band is split along its contact curve (curve_cut.rs).
+        Surface::Cylinder(_) => Ok(Stand::Band),
         other => Err(Error::Unsupported(format!(
             "by faces: a {} face a screw crosses is not built yet",
             other.kind()

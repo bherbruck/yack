@@ -171,7 +171,15 @@ fn draft(b: &Brep, faces: &[FaceId], origin: [f64; 3], pull: [f64; 3], angle: f6
     let z = v3(pull);
     let hint = if z.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
     let neutral = Frame::new(v3(origin), z, hint)?;
-    crate::draft(b, faces, &neutral, angle)
+    // Where the faces' moves cannot follow the sides closing over one another, a rectilinear
+    // prism's drafted sides are its rectangles' roofs; the moves' own refusal stands otherwise.
+    match crate::draft(b, faces, &neutral, angle) {
+        Err(e @ (Error::Unsupported(_) | Error::InvalidResult(_) | Error::Numerical(_))) => match crate::draft_roof::roofed(b, faces, &neutral, angle) {
+            Some(Ok(out)) => Ok(out),
+            _ => Err(e),
+        },
+        r => r,
+    }
 }
 
 /// The image under the similarity with rows `m` (a stretch or shear is refused).

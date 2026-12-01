@@ -293,10 +293,146 @@ pub fn helix(
         end_frame,
         screw: Some(screw),
         turn_cut: if tilted { 0.25 * TAU } else { TAU },
+        track: None,
     };
     match assemble(&loops, frame, &motion, feature) {
         Err(Error::InvalidResult(issues)) if tilted => Err(Error::Unsupported(format!(
             "a tilted screw sweep that meets itself: {}",
+            issues.first().map_or("", String::as_str)
+        ))),
+        built => built,
+    }
+}
+
+/// [`helix`] with the profile also moving out from the axis by `taper` mm each radian turned: a
+/// conical thread. Each point of the profile, a distance ρ out in its meridian, tracks the conical
+/// helix of radius ρ + taper·θ (`helix_fit::conical_helix_on`, within its a-priori bound, every
+/// track on one span count so they share their knots). At each turn the motion is rigid (a turn
+/// and one translation), so a rational rail's control points track the same way and each side
+/// face is the ruled-in-`v` surface through the tracks of its rail's control points. The profile's
+/// plane must hold the axis, the profile keep to one side of it and stay there as it tapers. The
+/// sweep is cut every quarter turn and kept only where the checker finds no two faces meeting:
+/// one that reaches its next turn declines (`Unsupported`), so a further rung answers.
+pub fn helix_tapered(
+    profile: &Profile,
+    frame: &Frame,
+    screw: &Helix,
+    angle: f64,
+    taper: f64,
+    feature: &str,
+) -> Result<Brep> {
+    if !(angle.is_finite() && angle > tol::ANGULAR && taper.is_finite()) {
+        return invalid("a tapered screw sweep turns through a positive angle and a finite taper");
+    }
+    let Some(axis) = screw.axis.unit() else {
+        return invalid("a screw sweep needs an axis");
+    };
+    let screw = Helix { axis, ..*screw };
+    if frame.z.dot(axis).abs() > tol::ANGULAR || (frame.origin - screw.origin).dot(frame.z).abs() > tol::LINEAR {
+        return Err(Error::Unsupported("a tapered screw sweep's profile off a plane through its axis".into()));
+    }
+    let mut profile = profile.normalized()?;
+    let sketch = *frame;
+    let loops0: Vec<Vec<Seg>> = profile
+        .loops
+        .iter()
+        .map(|lp| {
+            lp.segments
+                .iter()
+                .map(|s| {
+                    let placed = s.segment.place(&sketch);
+                    let (t0, t1) = if placed.forward { placed.range } else { (placed.range.1, placed.range.0) };
+                    Ok(Seg { rail: Rail::of_curve(&placed.curve, t0, t1)?, name: s.names.clone() })
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<_>>()?;
+    // The meridian's outward direction, from the control point furthest from the axis.
+    let radial = |q: Point3| {
+        let d = q - screw.origin;
+        d - axis * d.dot(axis)
+    };
+    let far = loops0.iter().flatten().flat_map(|s| s.rail.pw.iter()).map(|&h| point(h)).fold(frame.origin, |a, q| if radial(q).norm() > radial(a).norm() { q } else { a });
+    let Some(out) = radial(far).unit() else {
+        return Err(Error::Unsupported("a tapered screw sweep's profile on its axis".into()));
+    };
+    // Every control point at a signed distance ρ ≥ 0 out along `out`, and still after the taper.
+    let reach = loops0.iter().flatten().flat_map(|s| s.rail.pw.iter()).map(|&h| radial(point(h)).dot(out));
+    let (mut near_most, mut far_most) = (f64::INFINITY, 0.0f64);
+    for rho in reach {
+        near_most = near_most.min(rho);
+        far_most = far_most.max(rho);
+    }
+    if near_most < -tol::LINEAR || near_most + taper * angle < -tol::LINEAR {
+        return Err(Error::Unsupported("a tapered screw sweep's profile across its axis, or tapering through it".into()));
+    }
+    let turns = screw.sign * angle / TAU;
+    let spans = crate::helix_fit::spans_needed(far_most.max(0.0), (far_most + taper * angle).max(0.0), turns)?;
+    // Where p is at turn t: turned by sign·t, moved out by taper·t in its turned meridian, risen.
+    let turn = |t: f64| Transform::rotation(screw.origin, axis, screw.sign * t);
+    let at = move |p: Point3, t: f64| turn(t).point(p) + turn(t).vector(out) * (taper * t) + axis * (screw.rise * t);
+    let track = move |p: Point3| -> Result<Vec<Point3>> {
+        let d = p - screw.origin;
+        let h = d.dot(axis);
+        let rho = (d - axis * h).dot(out).max(0.0);
+        let fit = crate::helix_fit::conical_helix_on(screw.origin + axis * h, axis, out, rho, rho + taper * angle, screw.rise * angle, 0.0, turns, spans)?;
+        Ok(fit.ctrl)
+    };
+    // Each control point's track, fitted once up front: one that cannot be fitted declines here.
+    for q in loops0.iter().flatten().flat_map(|s| s.rail.pw.iter()) {
+        track(point(*q))?;
+    }
+    let ku = crate::helix_fit::conical_helix_on(screw.origin, axis, out, far_most, far_most + taper * angle, screw.rise * angle, 0.0, turns, spans)?
+        .knots
+        .iter()
+        .map(|k| k * angle)
+        .collect();
+    let velocity = move |p: Point3| screw.d3(p, 0.0)[1] + out * taper;
+    let v_far = velocity(far);
+    if v_far.dot(frame.z).abs() <= tol::ANGULAR * v_far.norm() {
+        return invalid("a tapered screw sweep's profile plane runs along its motion");
+    }
+    let mut frame = *frame;
+    let loops = if v_far.dot(frame.z) < 0.0 {
+        for lp in &mut profile.loops {
+            lp.reverse();
+        }
+        frame = Frame::new(frame.origin, -frame.z, frame.x)?;
+        profile
+            .loops
+            .iter()
+            .map(|lp| {
+                lp.segments
+                    .iter()
+                    .map(|s| {
+                        let placed = s.segment.place(&sketch);
+                        let (t0, t1) = if placed.forward { placed.range } else { (placed.range.1, placed.range.0) };
+                        Ok(Seg { rail: Rail::of_curve(&placed.curve, t0, t1)?, name: s.names.clone() })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<_>>()?
+    } else {
+        loops0
+    };
+    let end_frame = frame
+        .transformed(&turn(angle))
+        .transformed(&Transform::translation(turn(angle).vector(out) * (taper * angle) + axis * (screw.rise * angle)));
+    let motion = Motion {
+        degree: 5,
+        knots: ku,
+        range: (0.0, angle),
+        column: Box::new(move |p| track(p).unwrap_or_default()),
+        at_end: Box::new(move |p| at(p, angle)),
+        velocity: Box::new(velocity),
+        end_frame,
+        screw: None,
+        turn_cut: 0.25 * TAU,
+        track: Some(Box::new(at)),
+    };
+    match assemble(&loops, frame, &motion, feature) {
+        Err(Error::InvalidResult(issues)) => Err(Error::Unsupported(format!(
+            "a tapered screw sweep that meets itself: {}",
             issues.first().map_or("", String::as_str)
         ))),
         built => built,
@@ -439,6 +575,9 @@ pub struct Motion<'a> {
     /// The turn between a screw's cuts: a whole turn, or less where faces a turn apart must share
     /// no edge for the checker to see them meet.
     pub turn_cut: f64,
+    /// Where a point is at turn `t`, for a motion that is no screw but is cut along the way as one
+    /// (a tapered screw): every `turn_cut`.
+    pub track: Option<Box<dyn Fn(Point3, f64) -> Point3 + 'a>>,
 }
 
 /// The solid `loops` sweep moving by `m` from the start cap in `frame`: its caps, and a side face
@@ -463,6 +602,12 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
             cuts.push(Cut::Turn(sc, t));
             t += step;
         }
+    } else if m.track.is_some() && m.turn_cut > tol::ANGULAR {
+        let mut t = m.range.0 + m.turn_cut;
+        while t < m.range.1 - tol::ANGULAR {
+            cuts.push(Cut::At(t));
+            t += m.turn_cut;
+        }
     }
     cuts.push(Cut::End(m.range.1));
     let spans: Vec<(Cut, Cut)> = cuts.iter().copied().zip(cuts.iter().copied().skip(1)).collect();
@@ -471,6 +616,7 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
         match cut {
             Cut::Start(_) => p,
             Cut::Turn(sc, t) => sc.at(p, t),
+            Cut::At(t) => m.track.as_ref().map_or(p, |track| track(p, t)),
             Cut::End(_) => (m.at_end)(p),
         }
     };
@@ -570,6 +716,8 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
                             let arc = NurbsCurve::new(r.degree, r.knots.clone(), ctrl, wts)?;
                             Ok(b.add_edge(Curve::Nurbs(Box::new(arc)), (0.0, 1.0), v_here, v_next))
                         }
+                        // a strip is a screw's, and a screw's cuts are turns
+                        Cut::At(_) => Err(Error::Numerical("a screw's strip cut off a turn".into())),
                     })
                     .collect::<Result<_>>()?;
                 let pieces = spans
@@ -643,11 +791,13 @@ pub fn assemble(loops: &[Vec<Seg>], frame: Frame, m: &Motion, feature: &str) -> 
             // surface, each between the segment's copies at its two cuts, so that faces a turn
             // apart share no edge and the checker sees them meet. A screw's turn is rigid, so the
             // copy at turn t is the rail with its control points moved and its weights kept.
-            if let Some(sc) = m.screw.filter(|_| m.turn_cut < TAU - tol::ANGULAR) {
+            if m.turn_cut < TAU - tol::ANGULAR && (m.screw.is_some() || m.track.is_some()) {
                 let mut seps = vec![first_edge];
                 for (k, cut) in cuts.iter().enumerate() {
-                    let Cut::Turn(_, t) = *cut else { continue };
-                    let moved: Vec<Point3> = pts.iter().map(|&q| sc.at(q, t)).collect();
+                    if !matches!(cut, Cut::Turn(..) | Cut::At(_)) {
+                        continue;
+                    }
+                    let moved: Vec<Point3> = pts.iter().map(|&q| place(q, *cut)).collect();
                     let copy = NurbsCurve::new(r.degree, r.knots.clone(), moved, rail_w.clone())?;
                     let (Some(&v0), Some(&v1)) = (here.verts.get(k), next.verts.get(k)) else {
                         return Err(Error::Numerical("a tilted screw sweep's cut has no corner".into()));
@@ -782,13 +932,15 @@ fn r_mid(r: &Rail) -> Result<(Point3, Vec3)> {
 enum Cut {
     Start(f64),
     Turn(Helix, f64),
+    /// A cut at turn `t` of a motion that is no screw (its `track`).
+    At(f64),
     End(f64),
 }
 
 impl Cut {
     fn t(self) -> f64 {
         match self {
-            Cut::Start(t) | Cut::Turn(_, t) | Cut::End(t) => t,
+            Cut::Start(t) | Cut::Turn(_, t) | Cut::At(t) | Cut::End(t) => t,
         }
     }
 }
